@@ -156,7 +156,10 @@ def _wide_crop(input_video, orig_w, orig_h, out_w, out_h, start_f, end_f, focus)
     return screencast_layout.wide_crop(orig_w, orig_h, out_w, out_h, centre)
 
 
-def general_filtergraph(out_w, out_h, content_h=None, orig_w=None, orig_h=None):
+BANNER_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets", "channel_banner.png")
+
+
+def general_filtergraph(out_w, out_h, content_h=None, orig_w=None, orig_h=None, has_hook=False):
     """Blurred-background 'general shot' layout: bg fills the frame (centre-
     cropped, blurred), fg is scaled to a readable share of the height and
     centred, overflowing the sides rather than floating small in the middle.
@@ -171,20 +174,46 @@ def general_filtergraph(out_w, out_h, content_h=None, orig_w=None, orig_h=None):
     by overflowing the sides; on a portrait one the same number is a shrink —
     an already-9:16 upload came back as a 453px sliver floating over a blurred
     copy of itself. Filling the width is the floor, never the target.
+
+    When assets/channel_banner.png is present, it is overlaid centered in the
+    upper blurred space above the gameplay (Option 1 if clean, Option 2 if has_hook).
     """
     fg_h = content_h if content_h else int(out_h * GENERAL_CONTENT_HEIGHT_RATIO)
     if orig_w and orig_h:
         fg_h = max(fg_h, full_width_content_height(orig_w, orig_h, out_w))
     fg_h += fg_h % 2
-    return (
+
+    base = (
         f"[0:v]split=2[bga][fga];"
         f"[bga]{blurred_backdrop(out_w, out_h, 12)}[bg];"
         # Scale by HEIGHT, then trim any overflow to the output width. crop
         # centres by default, and min() makes it a no-op when the scaled source
         # is already narrower than the frame (portrait/square sources).
         f"[fga]scale=-2:{fg_h},crop=w=min(iw\\,{out_w}):h=ih[fg];"
-        f"[bg][fg]overlay=x=(W-w)/2:y=(H-h)/2,setsar=1[v]"
+        f"[bg][fg]overlay=x=(W-w)/2:y=(H-h)/2"
     )
+
+    top_space_h = (out_h - fg_h) // 2
+    use_banner = os.path.exists(BANNER_FILE) and top_space_h >= 150
+    if use_banner:
+        safe_banner = escape_filter_value(BANNER_FILE.replace("\\", "/"))
+        if has_hook:
+            banner_w = min(880, int(out_w * 0.82))
+            banner_w -= banner_w % 2
+            y_banner = max(40, int(top_space_h * 0.09))
+        else:
+            banner_w = min(940, int(out_w * 0.87))
+            banner_w -= banner_w % 2
+            est_h = int(banner_w * 255 / 940)
+            y_banner = max(30, (top_space_h - est_h) // 2)
+        x_banner = (out_w - banner_w) // 2
+        return (
+            f"{base}[vmid];"
+            f"movie='{safe_banner}',scale={banner_w}:-2[banner];"
+            f"[vmid][banner]overlay=x={x_banner}:y={y_banner},setsar=1[v]"
+        )
+
+    return f"{base},setsar=1[v]"
 
 
 # --- analysis ---------------------------------------------------------------
@@ -641,7 +670,7 @@ def encode_scenes(input_video, specs, orig_w, orig_h, out_w, out_h, fps,
 
 
 def render(input_video, final_output_video, aspect_ratio, content_ranges=None,
-           force_strategy=None, crop_overrides=None, watermark=False):
+           force_strategy=None, crop_overrides=None, watermark=False, has_hook=False):
     """Full v2 reframe of one clip. Raises on failure (caller falls back).
 
     ``content_ranges`` pins which stretches (in this clip's timeline) show a
@@ -903,8 +932,13 @@ def render(input_video, final_output_video, aspect_ratio, content_ranges=None,
             boxes = None
 
             if strategy == 'INSET':
-                graph = camera_inset.inset_filtergraph(
-                    orig_w, orig_h, out_w, out_h, insets.get(start_f, inset))
+                if os.path.exists(BANNER_FILE) and os.environ.get("FORCE_FACECAM") != "1":
+                    fg_h = full_width_content_height(orig_w, orig_h, out_w)
+                    graph = general_filtergraph(out_w, out_h, fg_h, orig_w=orig_w, orig_h=orig_h, has_hook=has_hook)
+                    bands[start_f] = screencast_layout.content_band(out_h, fg_h)
+                else:
+                    graph = camera_inset.inset_filtergraph(
+                        orig_w, orig_h, out_w, out_h, insets.get(start_f, inset))
             elif strategy == 'SCREENCAST':
                 graph = screencast_layout.screencast_filtergraph(
                     orig_w, orig_h, out_w, out_h, *screencasts[start_f])
@@ -916,7 +950,7 @@ def render(input_video, final_output_video, aspect_ratio, content_ranges=None,
                         orig_h, out_w, out_h, focus_crops[start_f][1]))
             elif strategy == 'WIDE':
                 fg_h = full_width_content_height(orig_w, orig_h, out_w)
-                graph = general_filtergraph(out_w, out_h, fg_h)
+                graph = general_filtergraph(out_w, out_h, fg_h, has_hook=has_hook)
                 bands[start_f] = screencast_layout.content_band(out_h, fg_h)
             elif strategy == 'SPLIT':
                 left, right = splits[start_f]
@@ -924,7 +958,7 @@ def render(input_video, final_output_video, aspect_ratio, content_ranges=None,
                     orig_w, orig_h, out_w, out_h, left, right)
             elif strategy == 'GENERAL':
                 graph = general_filtergraph(out_w, out_h,
-                                            orig_w=orig_w, orig_h=orig_h)
+                                            orig_w=orig_w, orig_h=orig_h, has_hook=has_hook)
             else:
                 seg_xs = [x if x is not None else 0 for x in xs[start_f:end_f]]
                 cmd_path = os.path.join(workdir, f"cmd_{idx:03d}.txt")

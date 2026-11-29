@@ -117,7 +117,11 @@ def content_bands(ranges, window_start, window_end):
     (top, bottom) bands. The hook goes in the blur above them when it fits;
     a WIDE picture is the whole point of the shot, and on gameplay it has no
     face for the face cost to protect."""
+    import os
     bands = set()
+    banner_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets", "channel_banner.png")
+    if os.path.exists(banner_path):
+        bands.add((0.0, 0.17))
     for r in ranges or []:
         try:
             s, e = max(float(r["start"]), window_start), min(float(r["end"]), window_end)

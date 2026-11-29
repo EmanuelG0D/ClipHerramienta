@@ -251,12 +251,13 @@ SAFE_MARGIN_V = 43
 AUTO_CAPTION_STYLE = {
     "style": "karaoke",
     "alignment": "bottom",
-    "font_name": "Anton",
-    "font_size": 40,
+    "font_name": "PricedownGTA",
+    "font_size": 42,
     "font_color": "#FFFFFF",
-    "highlight_color": "#FFE500",
+    "highlight_color": "#FFDD00",
     "border_color": "#000000",
-    "border_width": 2,
+    "border_width": 3,
+    "shadow": 2,
     "effect": "pop",
     "base_opacity": 1.0,
     "uppercase": True,
@@ -273,9 +274,13 @@ _PRESET_BASE = {"style": "karaoke", "font_color": "#FFFFFF", "bg_opacity": 0.0,
                 "base_opacity": 1.0, "reveal": False, "shadow": 0,
                 "max_duration": 1.4}
 CAPTION_PRESETS = {
-    "default": {**_PRESET_BASE, "font_name": "Anton", "font_size": 40,
-                "highlight_color": "#FFE500", "border_width": 2, "effect": "pop",
-                "uppercase": True, "max_chars": 18},
+    "default": {**_PRESET_BASE, "font_name": "PricedownGTA", "font_size": 42,
+                "highlight_color": "#FFDD00", "border_width": 3, "shadow": 2,
+                "effect": "pop", "uppercase": True, "max_chars": 18},
+    # GTA-style gaming subtitles — yellow highlight, heavy outline, shadow.
+    "gta": {**_PRESET_BASE, "font_name": "PricedownGTA", "font_size": 44,
+            "highlight_color": "#FFDD00", "border_width": 4, "shadow": 3,
+            "effect": "pop", "uppercase": True, "max_chars": 16},
     # Words appear as they are spoken, yellow active word, shadow.
     "hormozi": {**_PRESET_BASE, "font_name": "Montserrat ExtraBold", "font_size": 44,
                 "highlight_color": "#FFE500", "border_width": 4, "shadow": 2,
@@ -308,7 +313,7 @@ CAPTION_PRESETS = {
 
 # Characters per line at font size 44, per font (Anton is condensed,
 # Montserrat wide). Mirrors lineBudget in SubtitleModal.jsx.
-_LINE_CHARS = {"Anton": 16, "Montserrat ExtraBold": 9, "Impact": 16}
+_LINE_CHARS = {"Anton": 16, "Montserrat ExtraBold": 9, "Impact": 16, "PricedownGTA": 16}
 
 
 def line_budget(font_name, font_size):
@@ -325,7 +330,8 @@ def line_budget(font_name, font_size):
 # with); any other font keeps the budget and libass's own wrapping.
 _FONT_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fonts")
 _FONT_FILES = {"Anton": "Anton-Regular.ttf", "Impact": "Anton-Regular.ttf",
-               "Montserrat ExtraBold": "Montserrat-ExtraBold.ttf"}
+               "Montserrat ExtraBold": "Montserrat-ExtraBold.ttf",
+               "PricedownGTA": "Pricedown.ttf"}
 # PlayResX that libass derives for a 9:16 frame from PlayResY 288, minus the
 # style's MarginL + MarginR (10 each).
 _LINE_UNITS = 288 * 9 / 16 - 20
