@@ -972,31 +972,31 @@ export default function ResultCard({ clip, index, jobId, durable, uploadPostKey,
 
                     {/* Social Media Copy Selector (Clean Tabs replacing the 3 stacked inputs) */}
                     <div className="rounded-xl border border-rule/80 bg-paper/90 p-3 mb-3 shadow-sm">
-                        <div className="flex items-center justify-between gap-2 mb-2 pb-2 border-b border-rule/50">
-                            <div className="flex items-center gap-1.5">
+                        <div className="flex flex-wrap items-center justify-between gap-1.5 mb-2 pb-2 border-b border-rule/50">
+                            <div className="flex items-center gap-1 min-w-0">
                                 <button
                                     type="button"
                                     onClick={() => setSocialTab('facebook')}
-                                    className={`px-2.5 py-1 rounded-lg text-xs font-semibold transition-all cursor-pointer ${socialTab === 'facebook' ? 'bg-sky-500/20 text-sky-400 border border-sky-500/30' : 'text-muted hover:text-ink'}`}
+                                    className={`px-2 py-1 rounded-lg text-[11px] font-semibold transition-all cursor-pointer whitespace-nowrap ${socialTab === 'facebook' ? 'bg-sky-500/20 text-sky-400 border border-sky-500/30' : 'text-muted hover:text-ink border border-transparent'}`}
                                 >
                                     Facebook
                                 </button>
                                 <button
                                     type="button"
                                     onClick={() => setSocialTab('tiktok')}
-                                    className={`px-2.5 py-1 rounded-lg text-xs font-semibold transition-all cursor-pointer ${socialTab === 'tiktok' ? 'bg-pink-500/20 text-pink-400 border border-pink-500/30' : 'text-muted hover:text-ink'}`}
+                                    className={`px-2 py-1 rounded-lg text-[11px] font-semibold transition-all cursor-pointer whitespace-nowrap ${socialTab === 'tiktok' ? 'bg-pink-500/20 text-pink-400 border border-pink-500/30' : 'text-muted hover:text-ink border border-transparent'}`}
                                 >
                                     TikTok
                                 </button>
                                 <button
                                     type="button"
                                     onClick={() => setSocialTab('instagram')}
-                                    className={`px-2.5 py-1 rounded-lg text-xs font-semibold transition-all cursor-pointer ${socialTab === 'instagram' ? 'bg-purple-500/20 text-purple-400 border border-purple-500/30' : 'text-muted hover:text-ink'}`}
+                                    className={`px-2 py-1 rounded-lg text-[11px] font-semibold transition-all cursor-pointer whitespace-nowrap ${socialTab === 'instagram' ? 'bg-purple-500/20 text-purple-400 border border-purple-500/30' : 'text-muted hover:text-ink border border-transparent'}`}
                                 >
                                     Instagram
                                 </button>
                             </div>
-                            <div className="flex items-center gap-2">
+                            <div className="flex items-center gap-1 shrink-0 ml-auto">
                                 <button
                                     type="button"
                                     onClick={() => {
@@ -1007,18 +1007,18 @@ export default function ResultCard({ clip, index, jobId, durable, uploadPostKey,
                                             : (clip.video_title_for_instagram ? `${clip.video_title_for_instagram} — ` : '') + (clip.video_description_for_instagram || clip.video_description_for_tiktok);
                                         handleCopy(socialTab, txt);
                                     }}
-                                    className="px-2.5 py-1 rounded-lg bg-paper3 hover:bg-paper2 border border-rule text-xs font-medium text-ink flex items-center gap-1.5 transition-all cursor-pointer"
+                                    className="px-2 py-1 rounded-lg bg-paper3 hover:bg-paper2 border border-rule text-[11px] font-medium text-ink flex items-center gap-1 whitespace-nowrap shrink-0 transition-all cursor-pointer"
                                 >
-                                    {copied === socialTab ? <Check size={13} className="text-emerald-400" /> : <Copy size={13} />}
+                                    {copied === socialTab ? <Check size={12} className="text-emerald-400" /> : <Copy size={12} />}
                                     <span>{copied === socialTab ? '¡Copiado!' : 'Copiar'}</span>
                                 </button>
                                 <button
                                     type="button"
                                     onClick={() => setShowDescModal(true)}
-                                    className="text-xs text-muted hover:text-brass p-1 transition-colors"
+                                    className="text-xs text-muted hover:text-brass hover:bg-paper2 p-1.5 rounded-lg shrink-0 transition-colors cursor-pointer"
                                     title="Ver todos los textos completos"
                                 >
-                                    <FileText size={14} />
+                                    <FileText size={13} />
                                 </button>
                             </div>
                         </div>
