@@ -353,8 +353,8 @@ HOOK PLAYBOOK — pick the strongest fitting pattern for `viral_hook_text` (max 
 
 COPY RULES — ALL text fields (descriptions, title, hook) MUST be written in TRANSCRIPT_LANGUAGE ({language}):
 - FACEBOOK:
-  * `video_title_for_facebook`: Ultra-short, curiosity-sparking headline for Facebook Reels (10-50 chars, with 1 fitting emoji).
-  * `video_description_for_facebook`: Ultra-short Facebook Reels caption STRICTLY 10 to 50 characters total (no hashtags, just 1 punchy hook or short question inviting comments, e.g. "¿Lo viste venir? 😱").
+  * `video_title_for_facebook`: Engaging headline for Facebook Reels / Watch (max 80 chars, with 1 fitting emoji).
+  * `video_description_for_facebook`: Choose the optimal Facebook Reels caption for THIS specific clip — either an ultra-short punchy hook/question (10-50 chars, which often boosts reach on Facebook Reels) OR a brief conversational hook/CTA with 1-3 targeted hashtags if the clip needs context. Decide what works best for this clip.
 - TIKTOK:
   * `video_title_for_tiktok`: Ultra-catchy short title or POV hook for TikTok (max 60 chars).
   * `video_description_for_tiktok`: 1-2 punchy lines that tease the payoff without spoiling it + 4-6 high-traffic, trending hashtags (e.g. #fyp #parati #gamingontiktok #viral, franchise tag).
@@ -381,8 +381,8 @@ Return only:
       "end": <number>,
       "source_window_id": "<window id>",
       "predicted_score": <integer 0-100>,
-      "video_title_for_facebook": "<short title for Facebook Reels 10-50 chars>",
-      "video_description_for_facebook": "<ultra-short Facebook Reels caption, strictly 10-50 chars, no hashtags>",
+      "video_title_for_facebook": "<engaging title for Facebook Reels max 80 chars>",
+      "video_description_for_facebook": "<optimal Facebook Reels caption for this clip: 10-50 char hook OR brief CTA + hashtags>",
       "video_title_for_tiktok": "<title/POV hook for TikTok max 60 chars>",
       "video_description_for_tiktok": "<description + trending hashtags>",
       "video_title_for_instagram": "<title/hook for Instagram Reels max 60 chars>",
