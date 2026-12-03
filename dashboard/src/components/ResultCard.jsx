@@ -1001,7 +1001,7 @@ export default function ResultCard({ clip, index, jobId, durable, uploadPostKey,
                                     type="button"
                                     onClick={() => {
                                         const txt = socialTab === 'facebook'
-                                            ? (clip.video_title_for_facebook ? `${clip.video_title_for_facebook}\n\n${clip.video_description_for_facebook || ''}` : (clip.video_description_for_facebook || clip.video_description_for_tiktok))
+                                            ? (clip.video_description_for_facebook || clip.video_title_for_facebook || clip.video_description_for_tiktok || clip.video_title_for_youtube_short)
                                             : socialTab === 'tiktok'
                                             ? (clip.video_title_for_tiktok ? `${clip.video_title_for_tiktok} — ` : '') + (clip.video_description_for_tiktok || clip.video_description_for_instagram)
                                             : (clip.video_title_for_instagram ? `${clip.video_title_for_instagram} — ` : '') + (clip.video_description_for_instagram || clip.video_description_for_tiktok);
@@ -1024,7 +1024,7 @@ export default function ResultCard({ clip, index, jobId, durable, uploadPostKey,
                         </div>
                         <p className="text-xs text-ink2 line-clamp-2 leading-relaxed">
                             {socialTab === 'facebook'
-                                ? (clip.video_title_for_facebook || clip.video_description_for_facebook || clip.video_title_for_youtube_short)
+                                ? (clip.video_description_for_facebook || clip.video_title_for_facebook || clip.video_title_for_youtube_short)
                                 : socialTab === 'tiktok'
                                 ? (clip.video_title_for_tiktok ? `${clip.video_title_for_tiktok} — ` : '') + (clip.video_description_for_tiktok || clip.video_description_for_instagram)
                                 : (clip.video_title_for_instagram ? `${clip.video_title_for_instagram} — ` : '') + (clip.video_description_for_instagram || clip.video_description_for_tiktok)}

@@ -22,13 +22,15 @@ def get_profile_dir() -> str:
     return DEFAULT_PROFILE
 
 
-def build_caption(title: str = "", description: str = "") -> str:
+def build_caption(title: str = "", description: str = "", prefer_short_desc: bool = False) -> str:
     """Build clean caption text without placeholder titles or duplicated title/description."""
     cleaned_title = (title or "").strip()
     if cleaned_title.lower().startswith("clip #") or cleaned_title.lower().startswith("clip ") or cleaned_title.lower() == "viral short":
         cleaned_title = ""
 
     cleaned_desc = (description or "").strip()
+    if prefer_short_desc and cleaned_desc:
+        return cleaned_desc
     if cleaned_title and cleaned_desc:
         if cleaned_title in cleaned_desc:
             return cleaned_desc
@@ -338,7 +340,7 @@ def publish_batch_to_facebook(
                     if not os.path.exists(abs_video_path):
                         res = {"success": False, "error": f"Archivo de video no encontrado: {abs_video_path}"}
                     else:
-                        caption = build_caption(entry.get("title") or "", entry.get("description") or "")
+                        caption = build_caption(entry.get("title") or "", entry.get("description") or "", prefer_short_desc=True)
                         try:
                             res = _publish_single_on_page(
                                 page,
@@ -376,8 +378,8 @@ def prepare_post(
     description: str = "",
     schedule_datetime: Optional[datetime] = None
 ) -> Dict[str, Any]:
-    full_text = build_caption(title, description)
     plat = platform.lower()
+    full_text = build_caption(title, description, prefer_short_desc=("face" in plat))
 
     if "face" in plat:
         return publish_to_facebook(

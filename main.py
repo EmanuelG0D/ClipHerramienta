@@ -102,8 +102,8 @@ OUTPUT — RETURN ONLY VALID JSON (no markdown, no comments). Order clips by pre
     {{
       "start": <number in seconds, e.g., 12.340>,
       "end": <number in seconds, e.g., 37.900>,
-      "video_title_for_facebook": "<engaging title for Facebook Reels max 80 chars>",
-      "video_description_for_facebook": "<post caption for Facebook with question/CTA and hashtags>",
+      "video_title_for_facebook": "<short punchy Facebook Reels title, 10-50 chars>",
+      "video_description_for_facebook": "<ultra-short Facebook Reels caption, strictly 10-50 chars, no hashtags>",
       "video_title_for_tiktok": "<short punchy title or POV hook for TikTok max 60 chars>",
       "video_description_for_tiktok": "<description for TikTok with trending hashtags>",
       "video_description_for_instagram": "<description for Instagram oriented to get views>",
