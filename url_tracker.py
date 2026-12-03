@@ -60,39 +60,74 @@ def normalize_key(url: str) -> str:
     except Exception:
         return f"raw:{clean_url.lower()}"
 
+import threading as _threading
+import uuid as _uuid
+
+_DB_LOCK = _threading.RLock()
+_DB_CACHE: Optional[Dict[str, Any]] = None
+_DB_CACHE_MTIME: float = -1.0
+
+
 def _load_db() -> Dict[str, Any]:
-    os.makedirs(DATA_DIR, exist_ok=True)
-    if not os.path.exists(DB_FILE):
-        return {}
-    try:
-        with open(DB_FILE, "r", encoding="utf-8") as f:
-            return json.load(f)
-    except Exception:
-        return {}
+    global _DB_CACHE, _DB_CACHE_MTIME
+    with _DB_LOCK:
+        os.makedirs(DATA_DIR, exist_ok=True)
+        if not os.path.exists(DB_FILE):
+            _DB_CACHE = {}
+            _DB_CACHE_MTIME = -1.0
+            return {}
+        try:
+            mtime = os.path.getmtime(DB_FILE)
+            if _DB_CACHE is not None and mtime == _DB_CACHE_MTIME:
+                return dict(_DB_CACHE)
+            with open(DB_FILE, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            _DB_CACHE = dict(data) if isinstance(data, dict) else {}
+            _DB_CACHE_MTIME = mtime
+            return dict(_DB_CACHE)
+        except Exception:
+            return {}
+
 
 def _save_db(data: Dict[str, Any]):
-    os.makedirs(DATA_DIR, exist_ok=True)
-    tmp = DB_FILE + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as f:
-        json.dump(data, f, ensure_ascii=False, indent=2)
-    os.replace(tmp, DB_FILE)
+    global _DB_CACHE, _DB_CACHE_MTIME
+    with _DB_LOCK:
+        os.makedirs(DATA_DIR, exist_ok=True)
+        tmp = f"{DB_FILE}.{_uuid.uuid4().hex}.tmp"
+        try:
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(data, f, ensure_ascii=False, indent=2)
+            os.replace(tmp, DB_FILE)
+            _DB_CACHE = dict(data)
+            try:
+                _DB_CACHE_MTIME = os.path.getmtime(DB_FILE)
+            except OSError:
+                _DB_CACHE_MTIME = -1.0
+        finally:
+            if os.path.exists(tmp):
+                try:
+                    os.remove(tmp)
+                except OSError:
+                    pass
+
 
 def record_url(url: str, job_id: str, title: str = "", clips_count: int = 0):
     """Guarda un registro de la URL asociada al job."""
     if not url:
         return
-    db = _load_db()
-    key = normalize_key(url)
-    db[key] = {
-        "url": url,
-        "video_id": extract_video_id(url),
-        "job_id": job_id,
-        "title": title or "",
-        "clips_count": clips_count,
-        "date": time.strftime("%Y-%m-%d %H:%M:%S", time.localtime()),
-        "timestamp": time.time()
-    }
-    _save_db(db)
+    with _DB_LOCK:
+        db = _load_db()
+        key = normalize_key(url)
+        db[key] = {
+            "url": url,
+            "video_id": extract_video_id(url),
+            "job_id": job_id,
+            "title": title or "",
+            "clips_count": clips_count,
+            "date": time.strftime("%Y-%m-%d %H:%M:%S", time.localtime()),
+            "timestamp": time.time()
+        }
+        _save_db(db)
 
 def update_job_info(job_id: str, title: str = "", clips_count: int = 0):
     """Actualiza el título y cantidad de clips de un job ya registrado."""
@@ -167,7 +202,10 @@ def check_url(url: str) -> Dict[str, Any]:
             "url": item.get("url") or url
         }
 
-    # 2. Búsqueda por coincidencia de título con proyectos existentes en disco
+    # 2. Búsqueda por coincidencia de título con proyectos existentes en disco (desactivada por defecto)
+    if os.environ.get("URL_TRACKER_TITLE_FALLBACK", "0") != "1":
+        return {"used": False}
+
     fetched_title = get_title_quick(url)
     if fetched_title:
         norm_fetched = re.sub(r'[^a-zA-Z0-9]', '', fetched_title).lower()
@@ -202,8 +240,10 @@ def check_url(url: str) -> Dict[str, Any]:
                             "date": date_str,
                             "timestamp": mtime
                         }
-                        db[key] = record
-                        _save_db(db)
+                        with _DB_LOCK:
+                            latest_db = _load_db()
+                            latest_db[key] = record
+                            _save_db(latest_db)
                         
                         return {
                             "used": True,

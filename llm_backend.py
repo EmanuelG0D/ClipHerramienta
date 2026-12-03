@@ -56,7 +56,14 @@ def base_url() -> str:
 def model_name() -> str:
     p = provider()
     if p == "antigravity":
-        return (os.environ.get("ANTIGRAVITY_MODEL") or os.environ.get("LLM_MODEL") or "gemini-3.8-flash-high").strip()
+        env_m = (os.environ.get("ANTIGRAVITY_MODEL") or os.environ.get("LLM_MODEL") or "").strip()
+        if env_m:
+            return env_m
+        try:
+            import ai_providers
+            return (ai_providers.get_provider_config("antigravity").get("model") or "gemini-4-hydrogen-medium").strip()
+        except Exception:
+            return "gemini-4-hydrogen-medium"
     return (os.environ.get("LLM_MODEL") or "").strip() or DEFAULT_MODEL
 
 

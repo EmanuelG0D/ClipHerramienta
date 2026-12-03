@@ -96,7 +96,7 @@ def get_provider_config(provider_name: Optional[str] = None) -> dict:
     if provider == PROVIDER_ANTIGRAVITY:
         return {
             "provider": PROVIDER_ANTIGRAVITY,
-            "model": provider_saved.get("model") or os.environ.get("ANTIGRAVITY_MODEL") or os.environ.get("LLM_MODEL") or "gemini-3.8-flash-high",
+            "model": provider_saved.get("model") or os.environ.get("ANTIGRAVITY_MODEL") or os.environ.get("LLM_MODEL") or antigravity_acp.DEFAULT_ANTIGRAVITY_MODEL,
         }
     elif provider == PROVIDER_OLLAMA:
         return {
@@ -134,7 +134,7 @@ def set_active_provider(provider_name: str, settings: Optional[dict] = None) -> 
     cfg = get_provider_config(provider_name)
     if provider_name == PROVIDER_ANTIGRAVITY:
         os.environ["LLM_PROVIDER"] = "antigravity"
-        os.environ["ANTIGRAVITY_MODEL"] = cfg.get("model", "gemini-3.8-flash-high")
+        os.environ["ANTIGRAVITY_MODEL"] = cfg.get("model", antigravity_acp.DEFAULT_ANTIGRAVITY_MODEL)
     elif provider_name in (PROVIDER_OLLAMA, PROVIDER_LMSTUDIO):
         os.environ["LLM_PROVIDER"] = "openai"
         os.environ["LLM_BASE_URL"] = cfg.get("base_url", "")
@@ -156,7 +156,7 @@ def test_provider_connection(provider_name: str, settings: Optional[dict] = None
     cfg = {**get_provider_config(provider_name), **(settings or {})}
 
     if provider_name == PROVIDER_ANTIGRAVITY:
-        auth_status = antigravity_acp.check_auth_status()
+        auth_status = antigravity_acp.check_auth_status(force=True)
         if not auth_status["installed"]:
             return {"ok": False, "provider": provider_name, "error": auth_status["error"] or "Antigravity CLI ('agy') is not installed."}
         if not auth_status["acp_supported"]:
@@ -345,7 +345,7 @@ def describe_for_dashboard() -> Optional[dict]:
         return {
             "provider": PROVIDER_ANTIGRAVITY,
             "name": "Google Antigravity ACP",
-            "model": cfg.get("model", "gemini-3.8-flash-high"),
+            "model": cfg.get("model", antigravity_acp.DEFAULT_ANTIGRAVITY_MODEL),
             "installed": agy_info["installed"],
             "acp_supported": agy_info["acp_supported"],
             "tier": "Google AI Pro",

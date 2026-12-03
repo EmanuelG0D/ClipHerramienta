@@ -35,7 +35,7 @@ _CODECS = {"h264", "hevc"}
 
 _lock = threading.Lock()
 _probe_cache = {}
-_free = {"t": 0.0, "mb": None}
+_free = {"t": 0.0, "mb": None, "missing": False}
 STATS = {"gpu": 0, "fallback": 0, "skipped": 0}
 
 
@@ -85,19 +85,25 @@ def _free_mb():
     """Free card memory in MB, refreshed at most every 2 s (None: unknown)."""
     now = time.time()
     with _lock:
+        if _free.get("missing"):
+            return None
         if now - _free["t"] < 2:
             return _free["mb"]
     mb = None
+    missing = False
     try:
         out = subprocess.run(
             ["nvidia-smi", "--query-gpu=memory.free", "--format=csv,noheader,nounits"],
             capture_output=True, text=True, timeout=10)
         if out.returncode == 0 and out.stdout.strip():
             mb = int(out.stdout.split()[0])
+    except FileNotFoundError:
+        missing = True
+        mb = None
     except Exception:
         mb = None
     with _lock:
-        _free.update(t=now, mb=mb)
+        _free.update(t=now, mb=mb, missing=missing)
     return mb
 
 
@@ -105,11 +111,11 @@ def usable(path, render=False):
     """True when ``path`` should be decoded on the card right now."""
     if not (RENDER if render else ENABLED):
         return False
-    if not _supported(_probe(path)):
-        return False
     free = _free_mb()
     if free is None or free < MIN_FREE_MB:
         _count("skipped")
+        return False
+    if not _supported(_probe(path)):
         return False
     return True
 

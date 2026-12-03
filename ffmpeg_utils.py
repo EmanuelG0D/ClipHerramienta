@@ -9,18 +9,24 @@ FFMPEG_ENCODER env values:
 Only the codec/quality args live here; surrounding args (-movflags, -pix_fmt,
 audio codecs, filters) stay at each call site.
 """
+import glob
 import os
+import shutil
 import sys
 import subprocess
 from fractions import Fraction
 import threading
 import time
 
-# Ensure Windows winget or local ffmpeg bin is discoverable in PATH
-if sys.platform == "win32":
-    winget_ffmpeg = os.path.expanduser(r"~\AppData\Local\Microsoft\WinGet\Packages\Gyan.FFmpeg_Microsoft.Winget.Source_8wekyb3d8bbwe\ffmpeg-9.0.2-full_build\bin")
-    if os.path.isdir(winget_ffmpeg) and winget_ffmpeg not in os.environ.get("PATH", ""):
-        os.environ["PATH"] = winget_ffmpeg + os.pathsep + os.environ.get("PATH", "")
+# Ensure Windows winget ffmpeg bin is discoverable in PATH if not already present
+if sys.platform == "win32" and not shutil.which("ffmpeg"):
+    for bin_dir in sorted(
+        glob.glob(os.path.expanduser(r"~\AppData\Local\Microsoft\WinGet\Packages\Gyan.FFmpeg*\ffmpeg-*\bin")),
+        reverse=True,
+    ):
+        if os.path.isdir(bin_dir) and bin_dir not in os.environ.get("PATH", ""):
+            os.environ["PATH"] = bin_dir + os.pathsep + os.environ.get("PATH", "")
+            break
 
 # Quality tiers pinning the historical libx264 settings.
 QUALITY = "quality"            # was: -preset medium -crf 18
@@ -57,6 +63,20 @@ _NVENC_ARGS = {
     DELIVERY: ["-c:v", "h264_nvenc", "-preset", "p4",
                "-rc", "vbr", "-cq", "19", "-b:v", "0", "-spatial-aq", "1",
                "-pix_fmt", "yuv420p"],
+}
+
+# AMD VCN (h264_amf) hardware encoder arguments. Uses CQP quality control
+# instead of CBR/VBR bitrate caps so static/simple scenes stay compact while
+# fast-motion gaming scenes keep crisp detail (~3x faster than libx264 on Vega 8).
+_AMF_ARGS = {
+    QUALITY: ["-c:v", "h264_amf", "-usage", "transcoding", "-quality", "balanced",
+              "-rc", "cqp", "-qp_i", "19", "-qp_p", "21", "-pix_fmt", "yuv420p"],
+    QUALITY_FAST: ["-c:v", "h264_amf", "-usage", "transcoding", "-quality", "speed",
+                   "-rc", "cqp", "-qp_i", "20", "-qp_p", "22", "-pix_fmt", "yuv420p"],
+    DELIVERY: ["-c:v", "h264_amf", "-usage", "transcoding", "-quality", "speed",
+               "-rc", "cqp", "-qp_i", "20", "-qp_p", "22", "-pix_fmt", "yuv420p"],
+    INTERMEDIATE: ["-c:v", "h264_amf", "-usage", "transcoding", "-quality", "speed",
+                   "-rc", "cqp", "-qp_i", "20", "-qp_p", "22", "-pix_fmt", "yuv420p"],
 }
 
 # MediaFoundation (Windows AMD / Intel hardware MFT) arguments.
@@ -171,6 +191,7 @@ def audio_encode_args():
 
 _probe_lock = threading.Lock()
 _nvenc_ok = None  # None = not probed yet
+_amf_ok = None    # None = not probed yet
 _mf_ok = None     # None = not probed yet
 _announced = False
 
@@ -209,6 +230,34 @@ def nvenc_available():
     return _nvenc_ok
 
 
+def _probe_amf():
+    """One tiny lavfi encode to prove AMD h264_amf works end-to-end."""
+    cmd = [
+        "ffmpeg", "-hide_banner", "-loglevel", "error",
+        "-f", "lavfi", "-i", "color=black:s=256x256:d=0.1",
+        "-c:v", "h264_amf", "-usage", "transcoding", "-quality", "speed",
+        "-rc", "cqp", "-qp_i", "20", "-qp_p", "22", "-pix_fmt", "yuv420p",
+        "-f", "null", "-",
+    ]
+    try:
+        result = subprocess.run(
+            cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10,
+        )
+        return result.returncode == 0
+    except Exception:
+        return False
+
+
+def amf_available():
+    """Probe h264_amf once and cache the verdict (thread-safe)."""
+    global _amf_ok
+    if _amf_ok is None:
+        with _probe_lock:
+            if _amf_ok is None:
+                _amf_ok = _probe_amf()
+    return _amf_ok
+
+
 def _probe_mf():
     """One tiny lavfi encode to prove h264_mf hardware works end-to-end.
 
@@ -244,9 +293,10 @@ def mf_available():
 
 def reset_encoder_cache():
     """Test hook: forget the cached probe result."""
-    global _nvenc_ok, _mf_ok, _announced
+    global _nvenc_ok, _amf_ok, _mf_ok, _announced
     with _probe_lock:
         _nvenc_ok = None
+        _amf_ok = None
         _mf_ok = None
         _announced = False
 
@@ -259,15 +309,21 @@ def video_encode_args(tier=QUALITY):
 
     mode = os.environ.get("FFMPEG_ENCODER", "auto").strip().lower()
     use_nvenc = False
+    use_amf = False
     use_mf = False
 
     if mode in ("nvenc", "auto"):
         use_nvenc = nvenc_available()
-    if not use_nvenc and mode == "mf":
+    if not use_nvenc and mode in ("amf", "auto"):
+        use_amf = amf_available()
+    if not use_nvenc and not use_amf and mode in ("mf", "auto"):
         use_mf = mf_available()
 
     if mode == "nvenc" and not use_nvenc:
         print("⚠️ [Encoder] FFMPEG_ENCODER=nvenc but h264_nvenc is not "
+              "usable here — falling back to libx264")
+    elif mode == "amf" and not use_amf:
+        print("⚠️ [Encoder] FFMPEG_ENCODER=amf but h264_amf is not "
               "usable here — falling back to libx264")
     elif mode == "mf" and not use_mf:
         print("⚠️ [Encoder] FFMPEG_ENCODER=mf but h264_mf hardware is not "
@@ -277,8 +333,10 @@ def video_encode_args(tier=QUALITY):
         _announced = True
         if use_nvenc:
             chosen = "h264_nvenc"
+        elif use_amf:
+            chosen = "h264_amf (AMD VCN HW)"
         elif use_mf:
-            chosen = "h264_mf (AMD Vega HW)"
+            chosen = "h264_mf (Windows HW MFT)"
         else:
             chosen = "libx264"
         print(f"🎞️ [Encoder] video encoder: {chosen} (FFMPEG_ENCODER={mode})")
@@ -287,6 +345,8 @@ def video_encode_args(tier=QUALITY):
         return _intermediate_nvenc_args()
     if use_nvenc:
         return list(_NVENC_ARGS[tier])
+    if use_amf:
+        return list(_AMF_ARGS[tier])
     if use_mf:
         return list(_MF_ARGS[tier])
     return _x264_with_preset(_X264_ARGS[tier])
@@ -399,6 +459,7 @@ CUT_RETRY_WAITS = (3, 9)
 # else would reach nvenc in a pixel format a delivered H.264 must not have, so
 # it keeps the CPU decode. FFMPEG_GPU_CUT=0 turns it off.
 _GPU_CUT_CODECS = {"h264", "hevc", "vp9", "av1"}
+_meta_lock = threading.Lock()
 _gpu_cut_sources = {}
 
 
@@ -422,11 +483,14 @@ def _gpu_cut_ok(input_video):
         return False
     if os.environ.get("FFMPEG_ENCODER", "x264").strip().lower() not in ("nvenc", "auto"):
         return False
-    if input_video not in _gpu_cut_sources:
+    with _meta_lock:
+        cached = _gpu_cut_sources.get(input_video)
+    if cached is None:
         fmt = _source_format(input_video) if nvenc_available() else None
-        _gpu_cut_sources[input_video] = bool(
-            fmt and fmt[0] in _GPU_CUT_CODECS and fmt[1] == "yuv420p")
-    return _gpu_cut_sources[input_video]
+        cached = bool(fmt and fmt[0] in _GPU_CUT_CODECS and fmt[1] == "yuv420p")
+        with _meta_lock:
+            _gpu_cut_sources[input_video] = cached
+    return cached
 
 
 _source_rates = {}
@@ -434,8 +498,9 @@ _source_rates = {}
 
 def _source_rate(path):
     """Average frame rate of the first video stream as a Fraction, or None."""
-    if path in _source_rates:
-        return _source_rates[path]
+    with _meta_lock:
+        if path in _source_rates:
+            return _source_rates[path]
     rate = None
     try:
         out = subprocess.check_output(
@@ -447,7 +512,8 @@ def _source_rate(path):
         rate = value if value > 0 else None
     except Exception:
         rate = None
-    _source_rates[path] = rate
+    with _meta_lock:
+        _source_rates[path] = rate
     return rate
 
 
@@ -524,7 +590,8 @@ def cut_clip(input_video, clip_temp_path, start, end, clip_number):
 
     def _run_one(cmd):
         result = subprocess.run(cmd, stdout=subprocess.DEVNULL,
-                                stderr=subprocess.PIPE, text=True, errors="replace")
+                                stderr=subprocess.PIPE, text=True, errors="replace",
+                                timeout=1800)
         # ffmpeg has been seen exiting 0 having written nothing, so the file
         # itself is the verdict, not just the return code.
         size = os.path.getsize(clip_temp_path) if os.path.exists(clip_temp_path) else 0

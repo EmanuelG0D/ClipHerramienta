@@ -223,7 +223,7 @@ def detect_split_scenes(video_path, scenes, strategies, samples=None):
     import cv2
     import main as m
 
-    if not ENABLED:
+    if not ENABLED or not getattr(m, 'face_detection', None):
         return {}
 
     cap = cv2.VideoCapture(video_path)

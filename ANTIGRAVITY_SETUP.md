@@ -98,14 +98,14 @@ Dependiendo de tu cuenta y plan de Google Antigravity, dispones de varios modelo
 
 | Modelo | Recomendado para | Velocidad |
 |---|---|---|
-| `gemini-3.8-flash-high` | **(Recomendado por defecto)** Selección viral rápida y precisa | Muy alta |
-| `gemini-3.8-flash-medium` | Videos largos con transcripciones extensas | Muy alta |
-| `gemini-3.8-flash-low` | Menor consumo de cuota por llamada | Ultra rápida |
-| `claude-sonnet-4-6` | Análisis profundo de retención y ganchos | Alta |
-| `claude-opus-4-6-thinking` | Razonamiento reflexivo exhaustivo | Media |
-| `gpt-oss-120b-medium` | Alternativa de código abierto en Antigravity | Alta |
+| `gemini-4-hydrogen-medium` | **(Recomendado por defecto)** Equilibrio óptimo entre velocidad, precisión y consumo en videos largos | Muy alta |
+| `gemini-4-hydrogen-high` | Análisis más profundo para ganchos o guiones | Alta |
+| `gemini-4-hydrogen-low` | Menor consumo de cuota por llamada | Ultra rápida |
+| `gemini-4-neon-medium` | Alternativa rápida de la familia Neon | Muy alta |
+| `claude-sonnet-5-5-medium` | Redacción creativa y retención | Alta |
+| `claude-opus-5-5-medium` | Razonamiento reflexivo exhaustivo | Media |
 
-Puedes seleccionar el modelo desde la interfaz web de OpenShorts o mediante la variable de entorno `AI_MODEL`.
+Puedes seleccionar el modelo desde la interfaz web de OpenShorts o mediante la variable de entorno `ANTIGRAVITY_MODEL`.
 
 ---
 

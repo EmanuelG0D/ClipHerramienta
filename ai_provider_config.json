@@ -6,7 +6,7 @@
       "model": "test-model"
     },
     "antigravity": {
-      "model": "gemini-3.8-flash-high"
+      "model": "gemini-4-hydrogen-medium"
     }
   }
 }

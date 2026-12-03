@@ -373,12 +373,24 @@ def present_in_scene(video_path, box, start_f, end_f, samples=3):
     slack = max(box[2], box[3]) * 0.1
     hits = 0
     try:
+        fh = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT) or 0)
+        fw = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH) or 0)
+        pad = int(max(box[2], box[3]) * 0.25)
+        rx0 = max(0, int(box[0]) - pad)
+        ry0 = max(0, int(box[1]) - pad)
+        rx1 = min(fw, int(box[0] + box[2]) + pad) if fw else int(box[0] + box[2]) + pad
+        ry1 = min(fh, int(box[1] + box[3]) + pad) if fh else int(box[1] + box[3]) + pad
         for f_idx in np.linspace(start_f, end_f - 1, samples):
             cap.set(cv2.CAP_PROP_POS_FRAMES, int(round(f_idx)))
             ok, frame = cap.read()
             if not ok:
                 continue
-            dets = [c['box'] for c in screencast_layout.detect_faces_full_res(frame)]
+            if fw and fh and rx1 > rx0 + 16 and ry1 > ry0 + 16:
+                roi = frame[ry0:ry1, rx0:rx1]
+                dets = [[d['box'][0] + rx0, d['box'][1] + ry0, d['box'][2], d['box'][3]]
+                        for d in screencast_layout.detect_faces_full_res(roi)]
+            else:
+                dets = [c['box'] for c in screencast_layout.detect_faces_full_res(frame)]
             if not any(_centre_inside(d, box, slack) for d in dets):
                 person = m.detect_person_yolo(frame)
                 dets = [person] if person else []
@@ -414,8 +426,9 @@ def inset_filtergraph(orig_w, orig_h, out_w, out_h, box, camera_ratio=None):
     cam_w -= cam_w % 2
 
     cam_h = int(round(cam_w * box_h / float(box_w)))
-    cam_h = min(cam_h, int(y_screen * 0.70))
-    cam_h -= cam_h % 2
+    if y_screen >= 4:
+        cam_h = min(cam_h, int(y_screen * 0.70))
+    cam_h = max(2, cam_h - (cam_h % 2))
 
     # Widen (or heighten) the crop to match cam_w / cam_h aspect
     target_aspect = cam_w / float(cam_h)

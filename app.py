@@ -3118,20 +3118,18 @@ async def cleanup_jobs():
             await asyncio.sleep(300) # Check every 5 minutes
             now = time.time()
             
-            # Simple directory cleanup based on modification time
-            # Check OUTPUT_DIR
-            _sweep_expired_job_dirs(now)
+            def _run_disk_cleanup():
+                _sweep_expired_job_dirs(now)
+                dropped = _sweep_retained_sources(now)
+                _enforce_output_size_cap()
+                _enforce_uploads_size_cap()
+                expired_slots = _sweep_pending_uploads(now)
+                _sweep_expired_uploads(now)
+                return dropped, expired_slots
 
-            for job_id in _sweep_retained_sources(now):
+            dropped_sources, expired_slots = await asyncio.to_thread(_run_disk_cleanup)
+            for job_id in dropped_sources:
                 print(f"🧹 Dropped retained source for job {job_id}")
-
-            # Hard disk cap. The time-based sweep above bounds the *age* of what
-            # we keep, not its size: a burst of long videos can fill the volume
-            # inside one retention window. Drop the oldest jobs until we're back
-            # under the cap — clips are already archived to R2 and get restored
-            # on demand, so this only costs a re-download.
-            _enforce_output_size_cap()
-            _enforce_uploads_size_cap()
 
             # Cleanup SaaSShorts jobs from memory
             try:
@@ -3147,13 +3145,8 @@ async def cleanup_jobs():
             except NameError:
                 pass
 
-            # Agent upload slots: expire with their file (the file sweep below
-            # removes it; a slot whose file is gone or too old is dropped).
-            for uid in _sweep_pending_uploads(now):
+            for uid in expired_slots:
                 print(f"🧹 Expired agent upload slot {uid}")
-
-            # Cleanup Uploads
-            _sweep_expired_uploads(now)
 
         except Exception as e:
             print(f"⚠️ Cleanup error: {e}")
@@ -4854,6 +4847,47 @@ async def _paid_proxy_budget_exceeded() -> bool:
         return False
 
 
+_PARTIAL_RESULT_CACHE = {}
+
+
+def _slice_clip_transcript(meta_data, clip_filename):
+    """Return transcript sliced to the clip's [start, end] window when matched in metadata."""
+    transcript = (meta_data or {}).get("transcript")
+    if not isinstance(transcript, dict):
+        return transcript
+    shorts = (meta_data or {}).get("shorts") or []
+    base = os.path.basename(clip_filename or "")
+    norm = base
+    for prefix in ("edited_", "subtitled_", "hooked_", "hook_"):
+        if norm.startswith(prefix):
+            norm = norm[len(prefix):]
+    matched = None
+    for s in shorts:
+        if not isinstance(s, dict):
+            continue
+        candidates = (
+            s.get("video_filename") or "",
+            os.path.basename(s.get("video_url") or ""),
+            s.get("filename") or "",
+        )
+        if any(c and (c == base or c == norm or norm.endswith(c) or c.endswith(norm)) for c in candidates):
+            matched = s
+            break
+    if not matched or matched.get("start") is None or matched.get("end") is None:
+        return transcript
+    c_start = float(matched["start"]) - 1.0
+    c_end = float(matched["end"]) + 1.0
+    segs = [
+        seg for seg in (transcript.get("segments") or [])
+        if float(seg.get("end", 0)) >= c_start and float(seg.get("start", 0)) <= c_end
+    ]
+    return {
+        **transcript,
+        "segments": segs,
+        "text": " ".join((seg.get("text") or "").strip() for seg in segs).strip(),
+    }
+
+
 def _refresh_partial_result(job_id, output_dir):
     """While a job runs: the clips main.py has announced so far, so the user
     sees each one as it lands."""
@@ -4864,7 +4898,12 @@ def _refresh_partial_result(job_id, output_dir):
         target_json = json_files[0]
         # It might be being written to: a partial file fails json.load and
         # the next look reads it whole.
-        if os.path.getsize(target_json) <= 0:
+        st = os.stat(target_json)
+        if st.st_size <= 0:
+            return
+        ready_files = (jobs.get(job_id) or {}).get('ready_files') or {}
+        cache_key = (st.st_mtime_ns, len(ready_files))
+        if _PARTIAL_RESULT_CACHE.get(job_id) == cache_key:
             return
         with open(target_json, 'r') as f:
             data = json.load(f)
@@ -4875,7 +4914,6 @@ def _refresh_partial_result(job_id, output_dir):
         # the bare reframe, and it is never served while ffmpeg is still
         # writing it. A clip whose marker never arrives (it failed) simply
         # stays hidden until the job ends and the result is rebuilt from disk.
-        ready_files = (jobs.get(job_id) or {}).get('ready_files') or {}
         ready_clips = []
         for i, clip in enumerate(clips):
             clip_filename = ready_files.get(i)
@@ -4887,6 +4925,7 @@ def _refresh_partial_result(job_id, output_dir):
                 ready_clips.append(clip)
         if ready_clips:
             jobs[job_id]['result'] = {'clips': ready_clips, 'cost_analysis': cost_analysis}
+        _PARTIAL_RESULT_CACHE[job_id] = cache_key
     except Exception:
         # Ignore read errors during processing
         pass
@@ -4981,10 +5020,10 @@ async def _run_main(job_id, cmd, env, tick=None):
                 pass
             raise
         if time.time() - last_heartbeat >= HEARTBEAT_EVERY:
-            _touch_manifest(job_id)
+            await asyncio.to_thread(_touch_manifest, job_id)
             last_heartbeat = time.time()
         if tick is not None:
-            tick()
+            await asyncio.to_thread(tick)
     # The exit code can be read before the reader thread saw the last lines
     # (SOURCE_READY is printed right before the exit).
     await asyncio.to_thread(t_log.join, 5)
@@ -5444,6 +5483,8 @@ async def worker_done(job_id: str, request: Request):
 
 @app.get("/api/config")
 async def get_config():
+    local_llm = None if BILLING_ENABLED else await asyncio.to_thread(llm_backend.describe)
+    ai_prov = None if BILLING_ENABLED else await asyncio.to_thread(ai_providers.describe_for_dashboard)
     return {
         "youtubeUrlEnabled": not DISABLE_YOUTUBE_URL,
         "billingEnabled": BILLING_ENABLED,
@@ -5451,15 +5492,15 @@ async def get_config():
         "jobRetentionSeconds": JOB_RETENTION_SECONDS,
         # Self-host only: tells the dashboard the Gemini key is optional
         # because the moment picker runs on Antigravity ACP or an OpenAI-compatible server.
-        "localLlm": None if BILLING_ENABLED else llm_backend.describe(),
-        "aiProvider": None if BILLING_ENABLED else ai_providers.describe_for_dashboard(),
+        "localLlm": local_llm,
+        "aiProvider": ai_prov,
     }
 
 
 @app.get("/api/ai/providers")
 async def get_ai_providers():
     """Retrieve diagnostic and configuration status for all 4 AI providers."""
-    return ai_providers.get_all_providers_status()
+    return await asyncio.to_thread(ai_providers.get_all_providers_status)
 
 
 @app.post("/api/ai/provider/select")
@@ -5468,7 +5509,7 @@ async def select_ai_provider(request: Request):
     body = await request.json()
     provider_name = body.get("provider", "antigravity")
     settings = body.get("settings", {})
-    return ai_providers.set_active_provider(provider_name, settings)
+    return await asyncio.to_thread(ai_providers.set_active_provider, provider_name, settings)
 
 
 @app.post("/api/ai/test-connection")
@@ -5477,13 +5518,13 @@ async def test_ai_provider_connection(request: Request):
     body = await request.json()
     provider_name = body.get("provider", "antigravity")
     settings = body.get("settings", {})
-    return ai_providers.test_provider_connection(provider_name, settings)
+    return await asyncio.to_thread(ai_providers.test_provider_connection, provider_name, settings)
 
 
 @app.post("/api/ai/antigravity/login")
 async def trigger_antigravity_login():
     """Launch interactive Google login for Antigravity CLI."""
-    return ai_providers.launch_antigravity_login()
+    return await asyncio.to_thread(ai_providers.launch_antigravity_login)
 
 def _python_bin() -> str:
     """Return python binary path, preferring the project's .venv if present."""
@@ -5889,7 +5930,7 @@ async def check_url_endpoint(request: Request, url: Optional[str] = None):
         return {"used": False}
 
     import url_tracker
-    return url_tracker.check_url(target_url)
+    return await asyncio.to_thread(url_tracker.check_url, target_url)
 
 
 @app.post("/api/process")
@@ -6128,7 +6169,7 @@ async def process_endpoint(
         # lookup, the clip editor and the preview treat it exactly like a normal
         # upload; the transcript rides along so the pipeline skips Whisper.
         src = thumb_session["video_path"]
-        src_duration = _media_duration_seconds(src)
+        src_duration = await asyncio.to_thread(_media_duration_seconds, src)
         if MIN_SOURCE_SECONDS > 0 and 0 < src_duration < MIN_SOURCE_SECONDS:
             _discard_rejected_source(None, job_output_dir)
             _reject_short_source(src_duration)
@@ -6149,7 +6190,7 @@ async def process_endpoint(
         # Move the pre-uploaded file under the job's name so it is cleaned up
         # with the job like any other upload; the slot is consumed.
         src = upload_slot["path"]
-        src_duration = _media_duration_seconds(src)
+        src_duration = await asyncio.to_thread(_media_duration_seconds, src)
         if MIN_SOURCE_SECONDS > 0 and 0 < src_duration < MIN_SOURCE_SECONDS:
             _discard_rejected_source(None, job_output_dir)
             _reject_short_source(src_duration)
@@ -6176,7 +6217,7 @@ async def process_endpoint(
                     raise HTTPException(status_code=413, detail=f"File too large. Max size {MAX_FILE_SIZE_MB}MB")
                 buffer.write(content)
 
-        upload_duration = _media_duration_seconds(input_path)
+        upload_duration = await asyncio.to_thread(_media_duration_seconds, input_path)
         if MIN_SOURCE_SECONDS > 0 and 0 < upload_duration < MIN_SOURCE_SECONDS:
             _discard_rejected_source(input_path, job_output_dir)
             _reject_short_source(upload_duration)
@@ -6952,6 +6993,7 @@ async def edit_clip(
             # (Copy is safer than rename if something crashes, we keep original)
             shutil.copy(input_path, safe_input_path)
             
+            vid_file = None
             try:
                 # 1. Upload (using safe path)
                 vid_file = editor.upload_video(safe_input_path)
@@ -6966,14 +7008,14 @@ async def edit_clip(
                 duration = frame_count / fps if fps else 0
                 cap.release()
                 
-                # Load transcript from metadata
+                # Load transcript from metadata (sliced to this clip's time range when available)
                 transcript = None
                 try:
                     meta_files = glob.glob(os.path.join(OUTPUT_DIR, req.job_id, "*_metadata.json"))
                     if meta_files:
                         with open(meta_files[0], 'r') as f:
                             data = json.load(f)
-                            transcript = data.get('transcript')
+                            transcript = _slice_clip_transcript(data, filename)
                 except Exception as e:
                     print(f"⚠️ Could not load transcript for editing context: {e}")
 
@@ -7002,6 +7044,11 @@ async def edit_clip(
 
                 return filter_data
             finally:
+                if vid_file is not None:
+                    try:
+                        editor.delete_uploaded(vid_file)
+                    except Exception:
+                        pass
                 # Cleanup the temp copies, whatever happened.
                 for temp_path in (safe_input_path, safe_output_path):
                     if os.path.exists(temp_path):
@@ -8218,10 +8265,11 @@ async def generate_effects_config(
             editor = VideoEditor(api_key=final_api_key)
 
             # Create safe ASCII filename to avoid encoding issues
-            safe_filename = f"temp_effects_{req.job_id}.mp4"
+            safe_filename = f"temp_effects_{req.job_id}_{uuid.uuid4().hex[:8]}.mp4"
             safe_input_path = os.path.join(OUTPUT_DIR, req.job_id, safe_filename)
             shutil.copy(input_path, safe_input_path)
 
+            vid_file = None
             try:
                 # Upload video to Gemini
                 vid_file = editor.upload_video(safe_input_path)
@@ -8252,14 +8300,14 @@ async def generate_effects_config(
                 if duration == 0:
                     duration = float(probe_data.get('format', {}).get('duration', 0))
 
-                # Load transcript from metadata
+                # Load transcript from metadata (sliced to this clip's time range when available)
                 transcript = None
                 try:
                     meta_files = glob.glob(os.path.join(OUTPUT_DIR, req.job_id, "*_metadata.json"))
                     if meta_files:
                         with open(meta_files[0], 'r') as f:
                             data = json.load(f)
-                            transcript = data.get('transcript')
+                            transcript = _slice_clip_transcript(data, filename)
                 except Exception as e:
                     print(f"⚠️ Could not load transcript for effects config: {e}")
 
@@ -8270,6 +8318,11 @@ async def generate_effects_config(
 
                 return effects_config
             finally:
+                if vid_file is not None:
+                    try:
+                        editor.delete_uploaded(vid_file)
+                    except Exception:
+                        pass
                 if os.path.exists(safe_input_path):
                     os.remove(safe_input_path)
 
@@ -8954,30 +9007,29 @@ async def _check_social_post_rate(request):
     times.append(now)
 
 
+_BROWSER_PUBLISH_LOCK = asyncio.Lock()
+
+
+def _resolve_social_video_path(raw_url: str) -> Optional[str]:
+    """Resolve a /videos/ URL or relative clip path strictly inside OUTPUT_DIR."""
+    import urllib.parse
+    raw = urllib.parse.unquote((raw_url or "").strip())
+    if not raw:
+        return None
+    if raw.startswith("/videos/"):
+        rel = raw[len("/videos/"):].lstrip("/\\")
+    else:
+        rel = raw.lstrip("/\\")
+    return _safe_under(OUTPUT_DIR, rel)
+
+
 @app.post("/api/social/browser-open")
 async def browser_publish_open(req: BrowserPublishRequest):
-    import importlib
     import browser_publisher
-    importlib.reload(browser_publisher)
 
-    raw_url = req.video_url or ""
-    import urllib.parse
-    raw_url_unquoted = urllib.parse.unquote(raw_url)
-    if raw_url_unquoted.startswith("/videos/"):
-        rel = raw_url_unquoted[len("/videos/"):].lstrip("/\\")
-        abs_path = os.path.abspath(os.path.join(OUTPUT_DIR, rel))
-    elif os.path.exists(raw_url_unquoted):
-        abs_path = os.path.abspath(raw_url_unquoted)
-    elif raw_url.startswith("/videos/"):
-        rel = raw_url[len("/videos/"):].lstrip("/\\")
-        abs_path = os.path.abspath(os.path.join(OUTPUT_DIR, rel))
-    elif os.path.exists(raw_url):
-        abs_path = os.path.abspath(raw_url)
-    else:
-        abs_path = os.path.abspath(os.path.join(OUTPUT_DIR, raw_url_unquoted))
-
-    if not os.path.exists(abs_path):
-        raise HTTPException(status_code=404, detail=f"Video file not found: {abs_path}")
+    abs_path = _resolve_social_video_path(req.video_url or "")
+    if not abs_path or not os.path.exists(abs_path):
+        raise HTTPException(status_code=404, detail="Video file not found.")
 
     schedule_dt = None
     if req.scheduled_datetime:
@@ -8987,12 +9039,11 @@ async def browser_publish_open(req: BrowserPublishRequest):
             pass
 
     try:
-        loop = asyncio.get_event_loop()
-        res = await loop.run_in_executor(
-            None,
-            browser_publisher.prepare_post,
-            req.platform, abs_path, req.title or "", req.description or "", schedule_dt
-        )
+        async with _BROWSER_PUBLISH_LOCK:
+            res = await asyncio.to_thread(
+                browser_publisher.prepare_post,
+                req.platform, abs_path, req.title or "", req.description or "", schedule_dt
+            )
         return res
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
@@ -9001,42 +9052,32 @@ async def browser_publish_open(req: BrowserPublishRequest):
 @app.post("/api/social/plan-batch")
 async def plan_batch_schedule(req: PlanBatchRequest):
     import smart_scheduler
-    planned = smart_scheduler.plan_schedule_for_clips(req.clips)
+    planned = await asyncio.to_thread(smart_scheduler.plan_schedule_for_clips, req.clips)
     return {"success": True, "planned_clips": planned}
 
 
 @app.get("/api/social/schedule-queue")
 async def get_schedule_queue(limit: int = 50):
     import smart_scheduler
-    items = smart_scheduler.get_queue_items(limit)
+    items = await asyncio.to_thread(smart_scheduler.get_queue_items, limit)
     return {"success": True, "queue": items}
 
 
 async def _process_schedule_batch(items: List[Dict[str, Any]]):
-    import importlib
     import browser_publisher
     import smart_scheduler
-    import urllib.parse
 
+    batch_entries = []
     for item in items:
         item_id = item.get("id")
         raw_url = item.get("video_url") or item.get("video_path") or ""
-        raw_url_unquoted = urllib.parse.unquote(raw_url)
-        if raw_url_unquoted.startswith("/videos/"):
-            rel = raw_url_unquoted[len("/videos/"):].lstrip("/\\")
-            abs_path = os.path.abspath(os.path.join(OUTPUT_DIR, rel))
-        elif os.path.exists(raw_url_unquoted):
-            abs_path = os.path.abspath(raw_url_unquoted)
-        elif raw_url.startswith("/videos/"):
-            rel = raw_url[len("/videos/"):].lstrip("/\\")
-            abs_path = os.path.abspath(os.path.join(OUTPUT_DIR, rel))
-        elif os.path.exists(raw_url):
-            abs_path = os.path.abspath(raw_url)
-        else:
-            abs_path = os.path.abspath(os.path.join(OUTPUT_DIR, raw_url_unquoted))
+        abs_path = _resolve_social_video_path(raw_url)
 
-        if not os.path.exists(abs_path):
-            smart_scheduler.update_item_status(item_id, "failed", error=f"Video not found: {abs_path}")
+        if not abs_path or not os.path.exists(abs_path):
+            await asyncio.to_thread(
+                smart_scheduler.update_item_status,
+                item_id, "failed", error="Video not found inside output directory."
+            )
             continue
 
         schedule_dt = None
@@ -9046,30 +9087,44 @@ async def _process_schedule_batch(items: List[Dict[str, Any]]):
             except Exception:
                 pass
 
-        smart_scheduler.update_item_status(item_id, "publishing")
-        try:
-            loop = asyncio.get_event_loop()
-            res = await loop.run_in_executor(
-                None,
-                browser_publisher.prepare_post,
-                "facebook", abs_path, item.get("title") or "", item.get("description") or "", schedule_dt
-            )
-            if res.get("success"):
-                smart_scheduler.update_item_status(item_id, "published")
-            else:
-                smart_scheduler.update_item_status(item_id, "failed", error=res.get("error", "Error desconocido"))
-        except Exception as e:
-            smart_scheduler.update_item_status(item_id, "failed", error=str(e))
+        batch_entries.append({
+            "id": item_id,
+            "video_path": abs_path,
+            "title": item.get("title") or "",
+            "description": item.get("description") or "",
+            "schedule_datetime": schedule_dt,
+        })
 
-        # Esperar 6 segundos entre clips para que Meta procese ordenadamente
-        await asyncio.sleep(6)
+    if not batch_entries:
+        return
+
+    def _on_start(entry):
+        smart_scheduler.update_item_status(entry["id"], "publishing")
+
+    def _on_done(entry, res):
+        if res.get("success"):
+            new_status = "scheduled_meta" if res.get("scheduled") else "published"
+            smart_scheduler.update_item_status(entry["id"], new_status)
+        else:
+            smart_scheduler.update_item_status(
+                entry["id"], "failed", error=res.get("error", "Error desconocido")
+            )
+
+    async with _BROWSER_PUBLISH_LOCK:
+        await asyncio.to_thread(
+            browser_publisher.publish_batch_to_facebook,
+            batch_entries,
+            4.0,
+            _on_start,
+            _on_done,
+        )
 
 
 @app.post("/api/social/schedule-batch")
 async def schedule_batch_endpoint(req: ScheduleBatchRequest, background_tasks: BackgroundTasks):
     import smart_scheduler
-    planned = smart_scheduler.plan_schedule_for_clips(req.clips)
-    queued_items = smart_scheduler.add_batch_to_queue(req.job_id or "", planned)
+    planned = await asyncio.to_thread(smart_scheduler.plan_schedule_for_clips, req.clips)
+    queued_items = await asyncio.to_thread(smart_scheduler.add_batch_to_queue, req.job_id or "", planned)
 
     background_tasks.add_task(_process_schedule_batch, queued_items)
 

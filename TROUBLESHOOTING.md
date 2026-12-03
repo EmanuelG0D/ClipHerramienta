@@ -125,7 +125,7 @@ Esta guía cubre los errores más comunes y sus soluciones al ejecutar OpenShort
 **Solución**:
 1. Comprueba que el archivo de audio o subtítulos contenga texto válido.
 2. Si estás usando videos en idiomas distintos al inglés o español, especifica el idioma en la petición o selecciona un modelo Whisper más grande (`WHISPER_MODEL=small` o `medium`).
-3. Prueba con otro modelo de razonamiento en el selector (ej. cambiar entre `gemini-3.8-flash-high` y `claude-sonnet-4-6`).
+3. Prueba con otro modelo de razonamiento en el selector (ej. cambiar entre `gemini-4-hydrogen-medium` y `gemini-4-hydrogen-high`).
 
 ---
 

@@ -110,8 +110,8 @@ HOST=0.0.0.0
 
 # Proveedor de Inteligencia Artificial
 # Opciones: antigravity, gemini, ollama, lmstudio
-AI_PROVIDER=antigravity
-AI_MODEL=gemini-3.8-flash-high
+LLM_PROVIDER=antigravity
+ANTIGRAVITY_MODEL=gemini-4-hydrogen-medium
 
 # Si usas Antigravity, no necesitas GEMINI_API_KEY.
 # Si quieres usar Gemini API directa como respaldo:

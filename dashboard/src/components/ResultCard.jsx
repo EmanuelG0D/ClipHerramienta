@@ -12,7 +12,6 @@ import SegmentedControl from './ui/SegmentedControl';
 import WatermarkModal, { watermarkNoticeDismissed } from './WatermarkModal';
 import TikTokDraftNotice from './TikTokDraftNotice';
 import { useAuth } from '../contexts/AuthContext';
-import { renderInBrowser } from '../lib/renderInBrowser';
 
 const QUIET_BTN = 'group flex flex-col items-center justify-center gap-1 py-2.5 sm:py-2 px-1 rounded-input border border-rule hover:bg-paper3 text-[11px] lowercase text-ink2 whitespace-nowrap transition-colors disabled:opacity-45 disabled:cursor-not-allowed';
 
@@ -345,17 +344,6 @@ export default function ResultCard({ clip, index, jobId, durable, uploadPostKey,
     // after edits without refetching the job.
     const [burnedHook, setBurnedHook] = useState(clip.auto_hook?.text || null);
 
-    // Fetch clip duration from transcript endpoint
-    useEffect(() => {
-        if (!jobId || index === undefined) return;
-        apiFetch(`/api/clip/${jobId}/${index}/transcript`)
-            .then(res => res.ok ? res.json() : null)
-            .then(data => {
-                if (data && data.durationSec) setClipDuration(data.durationSec);
-            })
-            .catch(() => {});
-    }, [jobId, index]);
-
     // Which platforms the selected profile actually has linked. `null` means
     // unknown (profile list not loaded) — in that case nothing is gated.
     const knownConnections = Array.isArray(connectedPlatforms);
@@ -420,7 +408,7 @@ export default function ResultCard({ clip, index, jobId, durable, uploadPostKey,
                 if (data.effects && data.effects.segments) {
                     const newLayers = { ...activeLayers, effects: data.effects };
                     setActiveLayers(newLayers);
-                    const blobUrl = await renderInBrowser({
+                    const blobUrl = await (await import('../lib/renderInBrowser')).renderInBrowser({
                         videoUrl: originalVideoUrl,
                         durationInSeconds: clipDuration,
                         subtitles: newLayers.subtitles,
@@ -496,7 +484,7 @@ export default function ResultCard({ clip, index, jobId, durable, uploadPostKey,
                 const remaining = { ...activeLayers, subtitles: null };
                 setActiveLayers(remaining);
                 if (remaining.hook || remaining.effects) {
-                    setCurrentVideoUrl(await renderInBrowser({
+                    setCurrentVideoUrl(await (await import('../lib/renderInBrowser')).renderInBrowser({
                         videoUrl: serverUrl,
                         durationInSeconds: clipDuration,
                         subtitles: null,
@@ -528,7 +516,7 @@ export default function ResultCard({ clip, index, jobId, durable, uploadPostKey,
                 // Accumulate layer and render all layers together
                 const newLayers = { ...activeLayers, subtitles: options.remotion };
                 setActiveLayers(newLayers);
-                const blobUrl = await renderInBrowser({
+                const blobUrl = await (await import('../lib/renderInBrowser')).renderInBrowser({
                     videoUrl: originalVideoUrl,
                     durationInSeconds: clipDuration,
                     subtitles: newLayers.subtitles,
@@ -583,7 +571,7 @@ export default function ResultCard({ clip, index, jobId, durable, uploadPostKey,
                 const remaining = { ...activeLayers, subtitles: null };
                 setActiveLayers(remaining);
                 if (remaining.hook || remaining.effects) {
-                    const blobUrl = await renderInBrowser({
+                    const blobUrl = await (await import('../lib/renderInBrowser')).renderInBrowser({
                         videoUrl: serverUrl,
                         durationInSeconds: clipDuration,
                         subtitles: null,
@@ -613,7 +601,7 @@ export default function ResultCard({ clip, index, jobId, durable, uploadPostKey,
                 // Accumulate layer and render all layers together
                 const newLayers = { ...activeLayers, hook: hookData.remotion };
                 setActiveLayers(newLayers);
-                const blobUrl = await renderInBrowser({
+                const blobUrl = await (await import('../lib/renderInBrowser')).renderInBrowser({
                     videoUrl: originalVideoUrl,
                     durationInSeconds: clipDuration,
                     subtitles: newLayers.subtitles,
@@ -870,6 +858,7 @@ export default function ResultCard({ clip, index, jobId, durable, uploadPostKey,
                     ref={videoRef}
                     src={playbackUrl}
                     controls
+                    preload="none"
                     className="w-full h-full object-contain"
                     playsInline
                     onLoadedMetadata={(e) => {
@@ -893,6 +882,9 @@ export default function ResultCard({ clip, index, jobId, durable, uploadPostKey,
                         else setVideoErrored(true);
                     }}
                     onPlay={() => {
+                        document.querySelectorAll('video').forEach((v) => {
+                            if (v !== videoRef.current && !v.paused) v.pause();
+                        });
                         setHasPlayed(true);
                         const currentTime = videoRef.current ? videoRef.current.currentTime : 0;
                         onPlay && onPlay(clip.start + currentTime);
@@ -1448,47 +1440,53 @@ export default function ResultCard({ clip, index, jobId, durable, uploadPostKey,
                 </div>
             </Modal>
 
-            <SubtitleModal
-                isOpen={showSubtitleModal}
-                onClose={() => setShowSubtitleModal(false)}
-                onGenerate={handleSubtitle}
-                onApplyAll={onBulkSubtitle ? async (options) => {
-                    await onBulkSubtitle(options);
-                    setShowSubtitleModal(false);
-                } : undefined}
-                onRemove={handleRemoveSubtitles}
-                bulkCount={clipCount}
-                bulkProgress={bulkProgress}
-                isProcessing={isSubtitling || (bulkProgress?.running ?? false)}
-                videoUrl={originalVideoUrl}
-                jobId={jobId}
-                clipIndex={index}
-                existingHook={activeLayers.hook}
-            />
+            {showSubtitleModal && (
+                <SubtitleModal
+                    isOpen={showSubtitleModal}
+                    onClose={() => setShowSubtitleModal(false)}
+                    onGenerate={handleSubtitle}
+                    onApplyAll={onBulkSubtitle ? async (options) => {
+                        await onBulkSubtitle(options);
+                        setShowSubtitleModal(false);
+                    } : undefined}
+                    onRemove={handleRemoveSubtitles}
+                    bulkCount={clipCount}
+                    bulkProgress={bulkProgress}
+                    isProcessing={isSubtitling || (bulkProgress?.running ?? false)}
+                    videoUrl={originalVideoUrl}
+                    jobId={jobId}
+                    clipIndex={index}
+                    existingHook={activeLayers.hook}
+                />
+            )}
 
-            <HookModal
-                isOpen={showHookModal}
-                onClose={() => setShowHookModal(false)}
-                onGenerate={handleHook}
-                isProcessing={isHooking}
-                videoUrl={originalVideoUrl}
-                initialText={clip.viral_hook_text}
-                durationInSeconds={clip.end && clip.start ? clip.end - clip.start : 30}
-                existingSubtitles={activeLayers.subtitles}
-                hasCaptions={!!activeLayers.subtitles || /(^|_)subtitled_/.test(serverVideoFile || '')}
-                serverRender={hasServerBurns}
-                burnedHook={burnedHook}
-                onRemove={burnedHook ? handleRemoveHook : null}
-            />
+            {showHookModal && (
+                <HookModal
+                    isOpen={showHookModal}
+                    onClose={() => setShowHookModal(false)}
+                    onGenerate={handleHook}
+                    isProcessing={isHooking}
+                    videoUrl={originalVideoUrl}
+                    initialText={clip.viral_hook_text}
+                    durationInSeconds={clip.end && clip.start ? clip.end - clip.start : 30}
+                    existingSubtitles={activeLayers.subtitles}
+                    hasCaptions={!!activeLayers.subtitles || /(^|_)subtitled_/.test(serverVideoFile || '')}
+                    serverRender={hasServerBurns}
+                    burnedHook={burnedHook}
+                    onRemove={burnedHook ? handleRemoveHook : null}
+                />
+            )}
 
-            <TranslateModal
-                isOpen={showTranslateModal}
-                onClose={() => setShowTranslateModal(false)}
-                onTranslate={handleTranslate}
-                isProcessing={isTranslating}
-                videoUrl={currentVideoUrl}
-                hasApiKey={!!elevenLabsKey}
-            />
+            {showTranslateModal && (
+                <TranslateModal
+                    isOpen={showTranslateModal}
+                    onClose={() => setShowTranslateModal(false)}
+                    onTranslate={handleTranslate}
+                    isProcessing={isTranslating}
+                    videoUrl={currentVideoUrl}
+                    hasApiKey={!!elevenLabsKey}
+                />
+            )}
 
             {showWatermarkModal && (
                 <WatermarkModal

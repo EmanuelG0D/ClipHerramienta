@@ -613,14 +613,30 @@ def screen_ranges(input_video, scenes, fps, strategies):
     return ranges
 
 
+def coalesce_static_specs(specs):
+    """Merge consecutive static-layout scenes with identical filtergraphs."""
+    merged = []
+    for ss, dur, graph, boxes in specs:
+        if (merged and boxes is None and merged[-1][3] is None
+                and merged[-1][2] == graph
+                and abs((merged[-1][0] + merged[-1][1]) - ss) < 1e-3):
+            pss, pdur, pgraph, _ = merged[-1]
+            merged[-1] = (pss, pdur + dur, pgraph, None)
+        else:
+            merged.append((ss, dur, graph, boxes))
+    return merged
+
+
 def encode_scenes(input_video, specs, orig_w, orig_h, out_w, out_h, fps,
                   workdir, logo, final_output_video):
     """Encode the scene specs into ``final_output_video`` with the clip's audio.
 
     The whole clip in one pass on the card when it can (gpu_render);
-    otherwise one ffmpeg per scene and a concat, as always."""
+    otherwise coalesces identical static scenes and encodes via ffmpeg."""
     if logo:
         import main as m
+
+    specs = coalesce_static_specs(specs)
 
     video_in = None
     if gpu_render.usable(input_video):
@@ -637,6 +653,35 @@ def encode_scenes(input_video, specs, orig_w, orig_h, out_w, out_h, fps,
             video_in = ["-i", gpu_out]
 
     if video_in is None:
+        if len(specs) == 1:
+            ss, dur, graph, _boxes = specs[0]
+            extra, out_label = [], "[v]"
+            if logo:
+                extra = ["-i", logo]
+                graph += ";" + m.watermark_filter(out_w, out_h, video="[v]", out="[vw]")
+                out_label = "[vw]"
+            def _build_single(on_gpu):
+                on_gpu = on_gpu and gpu_decode.graph_ok(graph)
+                fps_args = ["-r", f"{float(fps):.3f}"] if fps else []
+                return [
+                    "ffmpeg", "-y", "-loglevel", "error",
+                    "-ss", f"{ss:.4f}", "-t", f"{dur:.4f}",
+                    *gpu_decode.input_args(on_gpu), "-i", input_video, *extra,
+                    "-filter_complex", gpu_decode.graph(graph, on_gpu),
+                    "-map", out_label, "-map", "0:a:0?",
+                    *fps_args, *video_encode_args(QUALITY_FAST),
+                    "-c:a", "copy", *METADATA_SCRUB, "-movflags", "+faststart",
+                    final_output_video,
+                ]
+            result = gpu_decode.run(
+                _build_single,
+                lambda cmd: subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, timeout=1800),
+                path=input_video,
+            )
+            if result.returncode != 0:
+                raise subprocess.CalledProcessError(result.returncode, result.args, result.stdout, result.stderr)
+            return
+
         segments = []
         for idx, (ss, dur, graph, _boxes) in enumerate(specs):
             seg_path = os.path.join(workdir, f"seg_{idx:03d}.mp4")
@@ -786,13 +831,18 @@ def render(input_video, final_output_video, aspect_ratio, content_ranges=None,
 
     auto_layout = os.environ.get("AUTO_LAYOUT", "1").strip().lower() != "0"
     auto_inset = os.environ.get("AUTO_INSET", "0") == "1"
+    banner_overrides_inset = (
+        os.path.exists(BANNER_FILE)
+        and os.environ.get("FORCE_FACECAM") != "1"
+        and not auto_inset
+    )
     inset = None
-    if auto_layout or auto_inset:
+    if not passthrough and not force_strategy and not banner_overrides_inset and (auto_layout or auto_inset):
         try:
             inset = camera_inset.detect(input_video)
         except Exception as e:
             print(f"   ⚠️ Inset check failed ({e}) — using the standard layouts.")
-    if not inset and auto_inset:
+    if not inset and auto_inset and not passthrough and not force_strategy:
         try:
             import cv2
             cap = cv2.VideoCapture(input_video)
@@ -877,10 +927,23 @@ def render(input_video, final_output_video, aspect_ratio, content_ranges=None,
     cameraman = m.SmoothedCameraman(out_w, out_h, orig_w, orig_h, aspect_ratio=aspect_ratio)
     tracker = m.SpeakerTracker(cooldown_frames=30)
 
-    xs = _analyze_trajectory(input_video, scene_boundaries, strategies, fps,
-                             orig_w, orig_h, cameraman, tracker)
-    if not xs:
-        raise RuntimeError("analysis produced no frames")
+    if any(s in ('TRACK', 'ALTERNATE') for s in strategies):
+        xs = _analyze_trajectory(input_video, scene_boundaries, strategies, fps,
+                                 orig_w, orig_h, cameraman, tracker)
+        if not xs:
+            raise RuntimeError("analysis produced no frames")
+    else:
+        n_frames = gpu_decode.decoded_frames(input_video)
+        if not n_frames:
+            import cv2
+            cap = cv2.VideoCapture(input_video)
+            n_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
+            cap.release()
+        if not n_frames and scene_boundaries:
+            n_frames = max(e for _s, e in scene_boundaries)
+        if not n_frames:
+            raise RuntimeError("analysis produced no frames")
+        xs = [None] * n_frames
 
     # Beats are found once per clip; each scene takes the ones inside it.
     beats = []
@@ -932,7 +995,7 @@ def render(input_video, final_output_video, aspect_ratio, content_ranges=None,
             boxes = None
 
             if strategy == 'INSET':
-                if os.path.exists(BANNER_FILE) and os.environ.get("FORCE_FACECAM") != "1":
+                if banner_overrides_inset:
                     fg_h = full_width_content_height(orig_w, orig_h, out_w)
                     graph = general_filtergraph(out_w, out_h, fg_h, orig_w=orig_w, orig_h=orig_h, has_hook=has_hook)
                     bands[start_f] = screencast_layout.content_band(out_h, fg_h)
@@ -959,6 +1022,10 @@ def render(input_video, final_output_video, aspect_ratio, content_ranges=None,
             elif strategy == 'GENERAL':
                 graph = general_filtergraph(out_w, out_h,
                                             orig_w=orig_w, orig_h=orig_h, has_hook=has_hook)
+                fg_h = max(int(out_h * GENERAL_CONTENT_HEIGHT_RATIO),
+                           full_width_content_height(orig_w, orig_h, out_w))
+                fg_h += fg_h % 2
+                bands[start_f] = screencast_layout.content_band(out_h, fg_h)
             else:
                 seg_xs = [x if x is not None else 0 for x in xs[start_f:end_f]]
                 cmd_path = os.path.join(workdir, f"cmd_{idx:03d}.txt")

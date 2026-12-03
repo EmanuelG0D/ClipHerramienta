@@ -13,7 +13,7 @@ export default function AiProviderSelector({ onProviderChanged, savedGeminiKey, 
   // Local form states
   const [geminiKey, setGeminiKey] = useState(savedGeminiKey || localStorage.getItem('gemini_key') || '');
   const [geminiModel, setGeminiModel] = useState('gemini-3.1-flash-lite');
-  const [agyModel, setAgyModel] = useState('gemini-3.8-flash-high');
+  const [agyModel, setAgyModel] = useState('gemini-4-hydrogen-medium');
   const [ollamaUrl, setOllamaUrl] = useState('http://localhost:11434/v1');
   const [ollamaModel, setOllamaModel] = useState('qwen2.5:14b');
   const [lmStudioUrl, setLmStudioUrl] = useState('http://localhost:1234/v1');
@@ -342,12 +342,13 @@ export default function AiProviderSelector({ onProviderChanged, savedGeminiKey, 
                 ))
               ) : (
                 <>
-                  <option value="gemini-3.8-flash-high">Gemini 3.8 Flash (High) - Recomendado</option>
-                  <option value="gemini-3.8-flash-medium">Gemini 3.8 Flash (Medium)</option>
-                  <option value="gemini-3.8-flash-low">Gemini 3.8 Flash (Low)</option>
-                  <option value="claude-sonnet-4-6">Claude Sonnet 4.6 (Thinking)</option>
-                  <option value="claude-opus-4-6-thinking">Claude Opus 4.6 (Thinking)</option>
-                  <option value="gpt-oss-120b-medium">GPT-OSS 120B (Medium)</option>
+                  <option value="gemini-4-hydrogen-medium">Gemini 4 Hydrogen (Medium) - Recomendado</option>
+                  <option value="gemini-4-hydrogen-high">Gemini 4 Hydrogen (High)</option>
+                  <option value="gemini-4-hydrogen-low">Gemini 4 Hydrogen (Low)</option>
+                  <option value="gemini-4-neon-medium">Gemini 4 Neon (Medium)</option>
+                  <option value="gemini-4-neon-high">Gemini 4 Neon (High)</option>
+                  <option value="claude-sonnet-5-5-medium">Claude Sonnet 5.5 (Medium)</option>
+                  <option value="claude-opus-5-5-medium">Claude Opus 5.5 (Medium)</option>
                 </>
               )}
             </select>

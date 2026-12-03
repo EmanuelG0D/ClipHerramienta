@@ -55,16 +55,17 @@ def _frame_parts(video_path, n=TITLE_FRAMES, width=TITLE_FRAME_WIDTH):
         return []
 
 
-def _generate_text(api_key, prompt, client=None):
+def _generate_text(api_key, prompt, client=None, json_mode: bool = True):
     if api_key == "antigravity" or not api_key:
         import antigravity_acp
         raw, _ = antigravity_acp._fallback_generate_with_agy_cli(prompt)
         return raw or ""
     c = client or genai.Client(api_key=api_key)
+    cfg = types.GenerateContentConfig(response_mime_type="application/json") if json_mode else None
     response = c.models.generate_content(
         model=TEXT_MODEL,
         contents=[prompt],
-        config=types.GenerateContentConfig(response_mime_type="application/json"),
+        config=cfg,
     )
     return getattr(response, "text", "") or ""
 
@@ -88,8 +89,47 @@ def analyze_video_for_titles(api_key, video_path, transcript=None):
     else:
         print("🎬 [Thumbnail] Using pre-computed transcript (Whisper already done)...")
 
+    use_antigravity = (api_key == "antigravity" or not api_key)
+    frames = [] if use_antigravity else _frame_parts(video_path)
+    language = transcript.get("language", "en")
+    segments = transcript.get("segments", [])
+    video_duration = segments[-1]["end"] if segments else 0
+    # Enough transcript for a title; a 3-hour podcast does not need all of it.
+    transcript_text = transcript.get("text", "")[:60000]
+
+    brainstorm_prompt = f"""You are a YouTube packaging expert (titles + thumbnails) for a channel that wants maximum CTR without lying.
+
+The images are frames sampled evenly across the video. The transcript is below.
+
+TRANSCRIPT (language: {language}):
+{transcript_text}
+
+TASK 1: Summarize the video in 2-3 sentences (what it is, who it is for, the single most surprising or valuable point).
+
+TASK 2: Brainstorm 25 candidate titles. Cover ALL of these styles, at least 3 each:
+- specific outcome / result ("I did X and Y happened")
+- curiosity gap (withhold the key fact, never clickbait the video does not pay off)
+- contrarian / myth-busting
+- how-to with a concrete promise
+- number / list
+- question the viewer already asks themselves
+- story / confession
+
+TITLE RULES:
+- Write in the SAME LANGUAGE as the transcript ({language}). Never translate.
+- Ideal length {TITLE_MOBILE_CHARS} characters or less; hard maximum {TITLE_MAX_CHARS}. Phones cut titles after ~{TITLE_MOBILE_CHARS} characters, so the payoff must land inside the first {TITLE_MOBILE_CHARS}.
+- Put the main keyword / subject in the first 3 words.
+- Be specific to THIS video: names, numbers, tools, places from the transcript. Nothing generic.
+- No ALL CAPS words, at most one exclamation mark, no emojis.
+
+OUTPUT JSON:
+{{
+  "transcript_summary": "...",
+  "candidates": ["title", ...]
+}}"""
+
     print("🤖 [Thumbnail] Brainstorming titles...")
-    if api_key == "antigravity" or not api_key:
+    if use_antigravity:
         raw_brainstorm = _generate_text(api_key, brainstorm_prompt)
     else:
         client = genai.Client(api_key=api_key)
@@ -753,7 +793,7 @@ REQUIREMENTS:
 OUTPUT: Return ONLY the description text (no JSON wrapper, no markdown code blocks). The description should be ready to paste directly into YouTube."""
 
     print("🤖 [Thumbnail] Generating YouTube description with chapters...")
-    raw = _generate_text(api_key, prompt)
+    raw = _generate_text(api_key, prompt, json_mode=False)
     description = (raw or "").strip()
     # Clean up any accidental markdown wrappers
     if description.startswith("```"):

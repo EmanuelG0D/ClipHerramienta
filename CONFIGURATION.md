@@ -35,18 +35,18 @@ OpenShorts soporta 4 proveedores de IA para el análisis de transcripciones y de
 - **Requiere API Key**: No. Utiliza la sesión activa del CLI `agy`.
 - **Variables de entorno**:
   ```ini
-  AI_PROVIDER=antigravity
-  AI_MODEL=gemini-3.8-flash-high
+  LLM_PROVIDER=antigravity
+  ANTIGRAVITY_MODEL=gemini-4-hydrogen-medium
   # Opcional: ruta personalizada al ejecutable agy
-  AGY_CLI_PATH=C:\Users\<TU_USUARIO>\AppData\Local\agy\bin\agy.exe
+  AGY_PATH=C:\Users\<TU_USUARIO>\AppData\Local\agy\bin\agy.exe
   ```
 - **Modelos soportados**:
-  - `gemini-3.8-flash-high` (Por defecto)
-  - `gemini-3.8-flash-medium`
-  - `gemini-3.8-flash-low`
-  - `claude-sonnet-4-6`
-  - `claude-opus-4-6-thinking`
-  - `gpt-oss-120b-medium`
+  - `gemini-4-hydrogen-medium` (Por defecto)
+  - `gemini-4-hydrogen-high`
+  - `gemini-4-hydrogen-low`
+  - `gemini-4-neon-medium`
+  - `claude-sonnet-5-5-medium`
+  - `claude-opus-5-5-medium`
 
 ### B. Google Gemini API
 - **Modo**: Llamadas directas al SDK oficial `google-genai`.
@@ -92,7 +92,7 @@ ai_provider_config.json
 1. **Cabecera HTTP de la petición**: `X-AI-Provider` y `X-AI-Model` (permite enviar parámetros específicos por video).
 2. **Archivo `ai_provider_config.json`**: Guarda la selección realizada desde el panel de control del Dashboard.
 3. **Variables de Entorno (`.env`)**: `AI_PROVIDER`, `AI_MODEL`, `LLM_BASE_URL`.
-4. **Valores por defecto del sistema**: Google Antigravity con `gemini-3.8-flash-high` si `agy` está disponible; de lo contrario Gemini API si existe `GEMINI_API_KEY`.
+4. **Valores por defecto del sistema**: Google Antigravity con `gemini-4-hydrogen-medium` si `agy` está disponible; de lo contrario Gemini API si existe `GEMINI_API_KEY`.
 
 ---
 

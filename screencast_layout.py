@@ -34,8 +34,22 @@ shrinks a screen into an unreadable strip.
 """
 import json
 import os
+import threading
 
 import numpy as np
+
+_HAAR_LOCAL = threading.local()
+
+
+def _get_haar_cascade():
+    import cv2
+    cascade = getattr(_HAAR_LOCAL, "cascade", None)
+    if cascade is None:
+        cascade = cv2.CascadeClassifier(
+            cv2.data.haarcascades + "haarcascade_frontalface_default.xml"
+        )
+        _HAAR_LOCAL.cascade = cascade
+    return cascade
 
 ENABLED = os.environ.get("SCREENCAST_LAYOUT", "0") == "1"
 
@@ -171,10 +185,10 @@ def detect_faces_full_res(frame):
     import main as m
 
     h, w, _ = frame.shape
-    rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
     out = []
-    with m.DETECT_LOCK:
-        if getattr(m, 'face_detection', None):
+    if getattr(m, 'face_detection', None):
+        rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
+        with m.DETECT_LOCK:
             try:
                 results = m.face_detection.process(rgb)
                 if results and getattr(results, 'detections', None):
@@ -187,14 +201,23 @@ def detect_faces_full_res(frame):
                 pass
 
     if not out:
-        # Robust fallback using OpenCV built-in cascade classifier (native, fast, no external torch/mediapipe needed)
+        # Robust fallback using OpenCV built-in cascade classifier (native, cached per thread, downscaled for speed)
         try:
-            cascade = cv2.CascadeClassifier(cv2.data.haarcascades + 'haarcascade_frontalface_default.xml')
+            cascade = _get_haar_cascade()
             if not cascade.empty():
-                gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
-                cv_faces = cascade.detectMultiScale(gray, scaleFactor=1.1, minNeighbors=3, minSize=(30, 30))
+                max_w = 960
+                if w > max_w:
+                    scale = w / float(max_w)
+                    small = cv2.resize(frame, (max_w, max(2, int(round(h / scale)))), interpolation=cv2.INTER_AREA)
+                else:
+                    scale = 1.0
+                    small = frame
+                gray = cv2.cvtColor(small, cv2.COLOR_BGR2GRAY)
+                cv_faces = cascade.detectMultiScale(gray, scaleFactor=1.15, minNeighbors=4, minSize=(20, 20))
                 for (fx, fy, fw, fh) in cv_faces:
-                    out.append({'box': [int(fx), int(fy), int(fw), int(fh)], 'score': int(fw * fh)})
+                    bx, by = int(round(fx * scale)), int(round(fy * scale))
+                    bw, bh = int(round(fw * scale)), int(round(fh * scale))
+                    out.append({'box': [bx, by, bw, bh], 'score': bw * bh})
         except Exception:
             pass
 
@@ -383,7 +406,7 @@ def detect_content_ranges(video_path, scenes, fps):
     if not scenes:
         return None
     api_key = os.getenv("GEMINI_API_KEY")
-    if not api_key:
+    if not api_key or api_key == "antigravity":
         print("   ⚠️ Screen check needs GEMINI_API_KEY.")
         return None
 

@@ -1,5 +1,6 @@
 from reframe_v2 import (
     DELIVERY_MIN_WIDTH,
+    coalesce_static_specs,
     concat_list_content,
     dedupe_sendcmd_lines,
     delivery_size,
@@ -171,3 +172,20 @@ class TestVerticalSource:
             graph = general_filtergraph(1080, 1920, orig_w=1080, orig_h=orig_h)
             h = int(graph.split("[fga]scale=-2:")[1].split(",")[0])
             assert h % 2 == 0, (orig_h, h)
+
+
+def test_coalesce_static_specs_merges_adjacent_identical_graphs():
+    specs = [
+        (0.0, 5.0, "G1", None),
+        (5.0, 7.5, "G1", None),
+        (12.5, 4.0, "G2", None),
+        (16.5, 3.0, "G2", [(100, 100, 0, 0)]),
+        (19.5, 2.0, "G2", [(100, 100, 0, 0)]),
+    ]
+    merged = coalesce_static_specs(specs)
+    assert merged == [
+        (0.0, 12.5, "G1", None),
+        (12.5, 4.0, "G2", None),
+        (16.5, 3.0, "G2", [(100, 100, 0, 0)]),
+        (19.5, 2.0, "G2", [(100, 100, 0, 0)]),
+    ]

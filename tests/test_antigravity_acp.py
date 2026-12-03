@@ -65,7 +65,7 @@ def test_provider_selection_and_switch(monkeypatch):
     assert ai_providers.get_active_provider_name() == "ollama"
 
     # Switch back to antigravity
-    ai_providers.set_active_provider("antigravity", {"model": "gemini-3.8-flash-high"})
+    ai_providers.set_active_provider("antigravity", {"model": "gemini-4-hydrogen-medium"})
     assert ai_providers.get_active_provider_name() == "antigravity"
 
 
@@ -77,7 +77,7 @@ def test_antigravity_moment_generation():
     Candidate:
     [{"id": "win_1", "start": 0.0, "end": 45.0, "text": "Viral hook opener that grabs audience attention!"}]
     """
-    res, cost = antigravity_acp.generate_json(prompt, ScoreResponse, model="gemini-3.8-flash-high")
+    res, cost = antigravity_acp.generate_json(prompt, ScoreResponse, model="gemini-4-hydrogen-medium")
     assert "windows" in res
     assert len(res["windows"]) > 0
     first = res["windows"][0]

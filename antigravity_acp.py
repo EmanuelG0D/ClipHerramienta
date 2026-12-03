@@ -6,6 +6,7 @@ without requiring a Gemini API key or extra API billing.
 """
 from __future__ import annotations
 
+import atexit
 import base64
 import json
 import logging
@@ -30,6 +31,9 @@ if not logger.handlers:
     logger.setLevel(logging.INFO)
 
 DEFAULT_TIMEOUT = 600.0
+
+
+DEFAULT_ANTIGRAVITY_MODEL = "gemini-4-hydrogen-medium"
 
 
 def find_agy_executable() -> Optional[str]:
@@ -72,17 +76,37 @@ def find_agy_executable() -> Optional[str]:
     return None
 
 
-def get_agy_info() -> Dict[str, Any]:
+_CACHE_LOCK = threading.Lock()
+_AGY_INFO_CACHE: Optional[Dict[str, Any]] = None
+_AGY_INFO_CACHE_TS: float = 0.0
+_AGY_INFO_TTL: float = 300.0
+_AUTH_CACHE: Optional[Dict[str, Any]] = None
+_AUTH_CACHE_TS: float = 0.0
+_AUTH_CACHE_TTL: float = 60.0
+_AUTH_FAIL_TTL: float = 15.0
+
+
+def get_agy_info(force: bool = False) -> Dict[str, Any]:
     """Inspect the installed Antigravity CLI and report version & ACP capability."""
+    global _AGY_INFO_CACHE, _AGY_INFO_CACHE_TS
+    now = time.monotonic()
+    with _CACHE_LOCK:
+        if not force and _AGY_INFO_CACHE is not None and (now - _AGY_INFO_CACHE_TS) < _AGY_INFO_TTL:
+            return dict(_AGY_INFO_CACHE)
+
     agy_path = find_agy_executable()
     if not agy_path:
-        return {
+        result = {
             "installed": False,
             "path": None,
             "version": None,
             "acp_supported": False,
             "error": "Antigravity CLI ('agy') not found on this system.",
         }
+        with _CACHE_LOCK:
+            _AGY_INFO_CACHE = dict(result)
+            _AGY_INFO_CACHE_TS = time.monotonic()
+        return result
 
     # Check version
     try:
@@ -104,18 +128,30 @@ def get_agy_info() -> Dict[str, Any]:
     except Exception:
         acp_supported = False
 
-    return {
+    result = {
         "installed": True,
         "path": agy_path,
         "version": version_str,
         "acp_supported": acp_supported,
         "error": None if acp_supported else "The installed 'agy' version does not appear to support the 'acp' command.",
     }
+    with _CACHE_LOCK:
+        _AGY_INFO_CACHE = dict(result)
+        _AGY_INFO_CACHE_TS = time.monotonic()
+    return result
 
 
-def check_auth_status(timeout: float = 25.0) -> Dict[str, Any]:
+def check_auth_status(timeout: float = 25.0, force: bool = False) -> Dict[str, Any]:
     """Probe Antigravity ACP to check whether the user has an active Google authentication."""
-    info = get_agy_info()
+    global _AUTH_CACHE, _AUTH_CACHE_TS
+    now = time.monotonic()
+    with _CACHE_LOCK:
+        if not force and _AUTH_CACHE is not None:
+            ttl = _AUTH_CACHE_TTL if _AUTH_CACHE.get("authenticated") else _AUTH_FAIL_TTL
+            if (now - _AUTH_CACHE_TS) < ttl:
+                return dict(_AUTH_CACHE)
+
+    info = get_agy_info(force=force)
     if not info["installed"]:
         return {
             "installed": False,
@@ -138,12 +174,12 @@ def check_auth_status(timeout: float = 25.0) -> Dict[str, Any]:
         }
 
     # Attempt a quick session creation handshake with `agy acp`
+    client = None
     try:
         client = AntigravityACPClient(agy_path=info["path"], timeout=timeout)
         client.start()
         client.initialize()
         session_data = client.create_session()
-        client.close()
 
         models_info = session_data.get("models", {})
         available_models = models_info.get("availableModels", [])
@@ -151,7 +187,7 @@ def check_auth_status(timeout: float = 25.0) -> Dict[str, Any]:
         tier_info = session_data.get("_meta", {}).get("antigravity", {}).get("tier", {})
         tier_name = tier_info.get("name", "Google Antigravity User")
 
-        return {
+        result = {
             "installed": True,
             "acp_available": True,
             "acp_supported": True,
@@ -161,10 +197,14 @@ def check_auth_status(timeout: float = 25.0) -> Dict[str, Any]:
             "current_model": current_model,
             "error": None,
         }
+        with _CACHE_LOCK:
+            _AUTH_CACHE = dict(result)
+            _AUTH_CACHE_TS = time.monotonic()
+        return result
     except Exception as e:
         err_msg = str(e)
         logger.warning(f"ACP auth check returned: {err_msg}")
-        return {
+        result = {
             "installed": True,
             "acp_available": True,
             "acp_supported": True,
@@ -174,6 +214,16 @@ def check_auth_status(timeout: float = 25.0) -> Dict[str, Any]:
             "current_model": None,
             "error": f"Authentication required or ACP check failed: {err_msg}",
         }
+        with _CACHE_LOCK:
+            _AUTH_CACHE = dict(result)
+            _AUTH_CACHE_TS = time.monotonic()
+        return result
+    finally:
+        if client is not None:
+            try:
+                client.close()
+            except Exception:
+                pass
 
 
 def _extract_json_from_text(text: str) -> Any:
@@ -323,7 +373,7 @@ class AntigravityACPClient:
 
     def start(self) -> None:
         """Spawn the `agy acp --stdio` process."""
-        cmd = [self.agy_path, "acp", "--stdio"]
+        cmd = [self.agy_path, "acp", "--stdio", "--include-default-customizations=false"]
         logger.info(f"Starting Antigravity ACP subprocess: {' '.join(cmd)}")
         self.proc = subprocess.Popen(
             cmd,
@@ -384,8 +434,8 @@ class AntigravityACPClient:
         req_id = self._send_rpc("initialize", {
             "protocolVersion": 1,
             "clientCapabilities": {
-                "fs": {"read": True, "write": True},
-                "terminal": True,
+                "fs": {"read": False, "write": False},
+                "terminal": False,
             },
             "clientInfo": {
                 "name": "OpenShorts-ACP-Adapter",
@@ -432,8 +482,9 @@ class AntigravityACPClient:
         if not self.session_id:
             raise RuntimeError("Failed to obtain sessionId from ACP session/new.")
 
-        # If a custom model is requested, try setting it
-        if self.model:
+        # If a custom model is requested and differs from session default, set it
+        current_model = (self.session_result or {}).get("models", {}).get("currentModelId")
+        if self.model and self.model != current_model:
             try:
                 self.set_model(self.model)
             except Exception as e:
@@ -489,20 +540,22 @@ class AntigravityACPClient:
                 continue
             data = json.loads(raw)
             if data.get("id") == req_id:
+                if "error" in data:
+                    raise RuntimeError(f"ACP set_model error for '{model_name}': {data['error']}")
                 break
 
     def prompt(self, prompt_text: str, session_id: Optional[str] = None) -> Tuple[str, dict]:
         """Send a prompt turn and stream updates until turn completes."""
-        if session_id and session_id != self.session_id:
-            try:
-                self.load_session(session_id)
-            except Exception as e:
-                logger.warning(f"Could not load session {session_id} ({e}); creating a new session.")
-                self.create_session()
-        elif not self.session_id:
-            self.create_session()
-
         with self._lock:
+            if session_id and session_id != self.session_id:
+                try:
+                    self.load_session(session_id)
+                except Exception as e:
+                    logger.warning(f"Could not load session {session_id} ({e}); creating a new session.")
+                    self.create_session()
+            elif not self.session_id:
+                self.create_session()
+
             req_id = self._send_rpc("session/prompt", {
                 "sessionId": self.session_id,
                 "prompt": [
@@ -562,16 +615,16 @@ class AntigravityACPClient:
 
     def prompt_multimodal(self, prompt_text: str, image_blocks: List[dict], session_id: Optional[str] = None) -> Tuple[str, dict]:
         """Send a multimodal prompt turn (text + images) and stream updates until turn completes."""
-        if session_id and session_id != self.session_id:
-            try:
-                self.load_session(session_id)
-            except Exception as e:
-                logger.warning(f"Could not load session {session_id} ({e}); creating a new session.")
-                self.create_session()
-        elif not self.session_id:
-            self.create_session()
-
         with self._lock:
+            if session_id and session_id != self.session_id:
+                try:
+                    self.load_session(session_id)
+                except Exception as e:
+                    logger.warning(f"Could not load session {session_id} ({e}); creating a new session.")
+                    self.create_session()
+            elif not self.session_id:
+                self.create_session()
+
             prompt_content: List[Dict[str, Any]] = [{"type": "text", "text": prompt_text}]
             prompt_content.extend(image_blocks)
 
@@ -645,9 +698,87 @@ class AntigravityACPClient:
             self.session_id = None
 
 
-# Persistent singleton client or process manager for efficiency
+# Persistent client pool for parallel inference + singleton for bridge/session calls
 _CLIENT_LOCK = threading.Lock()
 _ACTIVE_CLIENT: Optional[AntigravityACPClient] = None
+_POOL_LOCK = threading.Lock()
+_IDLE_CLIENTS: List[AntigravityACPClient] = []
+ACP_POOL_SIZE = max(1, int(os.environ.get("ACP_POOL_SIZE", "3")))
+
+
+def _close_all_clients() -> None:
+    global _ACTIVE_CLIENT
+    with _POOL_LOCK:
+        while _IDLE_CLIENTS:
+            c = _IDLE_CLIENTS.pop()
+            try:
+                c.close()
+            except Exception:
+                pass
+    with _CLIENT_LOCK:
+        if _ACTIVE_CLIENT:
+            try:
+                _ACTIVE_CLIENT.close()
+            except Exception:
+                pass
+            _ACTIVE_CLIENT = None
+
+
+atexit.register(_close_all_clients)
+
+
+def _lease_client(model: Optional[str], timeout: float) -> AntigravityACPClient:
+    """Lease a warm idle ACP client from the pool, or start a new one."""
+    chosen = None
+    with _POOL_LOCK:
+        for idx in range(len(_IDLE_CLIENTS) - 1, -1, -1):
+            c = _IDLE_CLIENTS[idx]
+            if not c.proc or c.proc.poll() is not None:
+                _IDLE_CLIENTS.pop(idx)
+                try:
+                    c.close()
+                except Exception:
+                    pass
+                continue
+            if c.model == model:
+                chosen = _IDLE_CLIENTS.pop(idx)
+                break
+        if chosen is None and _IDLE_CLIENTS:
+            chosen = _IDLE_CLIENTS.pop()
+
+    if chosen is not None:
+        with chosen._lock:
+            chosen.timeout = timeout
+            if model and chosen.model != model:
+                chosen.model = model
+            # Start a fresh session so turns stay independent and context never bloats
+            chosen.create_session()
+            return chosen
+
+    client = AntigravityACPClient(model=model, timeout=timeout)
+    client.start()
+    client.initialize()
+    client.create_session()
+    return client
+
+
+def _release_client(client: Optional[AntigravityACPClient], broken: bool = False) -> None:
+    if client is None:
+        return
+    if broken or not client.proc or client.proc.poll() is not None:
+        try:
+            client.close()
+        except Exception:
+            pass
+        return
+    with _POOL_LOCK:
+        if len(_IDLE_CLIENTS) < ACP_POOL_SIZE:
+            _IDLE_CLIENTS.append(client)
+            return
+    try:
+        client.close()
+    except Exception:
+        pass
 
 
 def get_or_create_client(
@@ -659,28 +790,25 @@ def get_or_create_client(
     global _ACTIVE_CLIENT
     with _CLIENT_LOCK:
         if _ACTIVE_CLIENT and _ACTIVE_CLIENT.proc and _ACTIVE_CLIENT.proc.poll() is None:
-            _ACTIVE_CLIENT.timeout = timeout
-            # Check if model switch requested
-            if model and _ACTIVE_CLIENT.model != model:
-                try:
-                    _ACTIVE_CLIENT.set_model(model)
-                    _ACTIVE_CLIENT.model = model
-                except Exception:
-                    pass
-            # Load specific session if requested and different from current
-            if session_id:
-                if _ACTIVE_CLIENT.session_id != session_id:
+            with _ACTIVE_CLIENT._lock:
+                _ACTIVE_CLIENT.timeout = timeout
+                if model and _ACTIVE_CLIENT.model != model:
                     try:
-                        _ACTIVE_CLIENT.load_session(session_id)
-                    except Exception as e:
-                        logger.warning(f"Failed to load requested ACP session {session_id} ({e}); creating new session")
-                        _ACTIVE_CLIENT.create_session()
-            else:
-                # If no session_id was passed, create a fresh independent session
-                _ACTIVE_CLIENT.create_session()
+                        _ACTIVE_CLIENT.set_model(model)
+                        _ACTIVE_CLIENT.model = model
+                    except Exception:
+                        pass
+                if session_id:
+                    if _ACTIVE_CLIENT.session_id != session_id:
+                        try:
+                            _ACTIVE_CLIENT.load_session(session_id)
+                        except Exception as e:
+                            logger.warning(f"Failed to load requested ACP session {session_id} ({e}); creating new session")
+                            _ACTIVE_CLIENT.create_session()
+                else:
+                    _ACTIVE_CLIENT.create_session()
             return _ACTIVE_CLIENT
 
-        # Create fresh client
         if _ACTIVE_CLIENT:
             try:
                 _ACTIVE_CLIENT.close()
@@ -703,14 +831,18 @@ def get_or_create_client(
 
 
 def _fallback_generate_with_agy_cli(prompt: str, model: Optional[str] = None) -> Tuple[str, dict]:
-    """Fallback generator using direct `agy -p ... --output-format json` if ACP stdio server drops."""
+    """Fallback generator using direct `agy --model ... -p ...` if ACP stdio server drops."""
     agy_path = find_agy_executable()
     if not agy_path:
         raise RuntimeError("Antigravity CLI ('agy') not found.")
 
-    cmd = [agy_path, "-p", prompt]
+    if sys.platform == "win32" and len(prompt) > 28000:
+        raise RuntimeError("Prompt exceeds Windows CLI argument length limit; ACP stdio session required.")
+
+    cmd = [agy_path]
     if model:
         cmd.extend(["--model", model])
+    cmd.extend(["-p", prompt])
 
     logger.info(f"Executing fallback agy CLI prompt (model={model or 'default'})...")
     res = subprocess.run(cmd, capture_output=True, text=True, timeout=DEFAULT_TIMEOUT, encoding="utf-8")
@@ -720,22 +852,18 @@ def _fallback_generate_with_agy_cli(prompt: str, model: Optional[str] = None) ->
     return res.stdout, {}
 
 
-def generate_json(
+def _run_acp_turn(
     prompt: str,
     schema: Type[BaseModel],
     model: Optional[str] = None,
     timeout: float = DEFAULT_TIMEOUT,
     session_id: Optional[str] = None,
+    image_blocks: Optional[List[dict]] = None,
 ) -> Tuple[dict, Optional[dict]]:
-    """Complete a reasoning turn via Antigravity ACP and return (validated_dict, cost_dict).
+    selected_model = model or os.environ.get("ANTIGRAVITY_MODEL") or os.environ.get("LLM_MODEL") or DEFAULT_ANTIGRAVITY_MODEL
+    kind = f"multimodal ({len(image_blocks)} images)" if image_blocks else "structured"
+    logger.info(f"Antigravity ACP generating {kind} response (model={selected_model}, session_id={session_id or 'auto'})...")
 
-    Matches the exact interface and return signature of OpenShorts `main._run_gemini_stage`
-    and `llm_backend.generate_json`. Supports per-conversation session_id for native ACP context.
-    """
-    selected_model = model or os.environ.get("ANTIGRAVITY_MODEL") or os.environ.get("LLM_MODEL") or "gemini-3.8-flash-high"
-    logger.info(f"Antigravity ACP generating structured response (model={selected_model}, session_id={session_id or 'auto'})...")
-
-    # Add strict JSON reminder to prompt
     schema_json = json.dumps(schema.model_json_schema())
     enforced_prompt = (
         f"{prompt}\n\n"
@@ -746,29 +874,42 @@ def generate_json(
 
     full_text = ""
     usage: dict = {}
-    client: Optional[AntigravityACPClient] = None
+    used_session_id = session_id
 
-    try:
-        client = get_or_create_client(model=selected_model, timeout=timeout, session_id=session_id)
-        full_text, usage = client.prompt(enforced_prompt, session_id=session_id)
-    except Exception as e:
-        logger.warning(f"ACP stdio turn failed ({e}); attempting clean reconnection or CLI fallback...")
-        # Reset active client
+    if session_id is None:
+        # Use parallel-safe client pool
+        for attempt in (1, 2):
+            client = None
+            broken = False
+            try:
+                client = _lease_client(model=selected_model, timeout=timeout)
+                used_session_id = client.session_id
+                if image_blocks:
+                    full_text, usage = client.prompt_multimodal(enforced_prompt, image_blocks)
+                else:
+                    full_text, usage = client.prompt(enforced_prompt)
+                break
+            except Exception as e:
+                broken = True
+                logger.warning(f"ACP pool turn attempt {attempt} failed ({e})...")
+                if attempt == 2:
+                    if image_blocks:
+                        raise
+                    logger.warning("Running direct agy CLI fallback...")
+                    full_text, usage = _fallback_generate_with_agy_cli(enforced_prompt, model=selected_model)
+            finally:
+                _release_client(client, broken=broken)
+    else:
         global _ACTIVE_CLIENT
-        with _CLIENT_LOCK:
-            if _ACTIVE_CLIENT:
-                try:
-                    _ACTIVE_CLIENT.close()
-                except Exception:
-                    pass
-                _ACTIVE_CLIENT = None
-
-        # Try once more with fresh ACP client or fallback to agy -p
         try:
             client = get_or_create_client(model=selected_model, timeout=timeout, session_id=session_id)
-            full_text, usage = client.prompt(enforced_prompt, session_id=session_id)
-        except Exception as e2:
-            logger.warning(f"Fresh ACP turn failed ({e2}); running direct agy CLI fallback...")
+            used_session_id = client.session_id
+            if image_blocks:
+                full_text, usage = client.prompt_multimodal(enforced_prompt, image_blocks, session_id=session_id)
+            else:
+                full_text, usage = client.prompt(enforced_prompt, session_id=session_id)
+        except Exception as e:
+            logger.warning(f"ACP stdio turn failed ({e}); attempting clean reconnection...")
             with _CLIENT_LOCK:
                 if _ACTIVE_CLIENT:
                     try:
@@ -776,9 +917,26 @@ def generate_json(
                     except Exception:
                         pass
                     _ACTIVE_CLIENT = None
-            full_text, usage = _fallback_generate_with_agy_cli(enforced_prompt, model=selected_model)
+            try:
+                client = get_or_create_client(model=selected_model, timeout=timeout, session_id=session_id)
+                used_session_id = client.session_id
+                if image_blocks:
+                    full_text, usage = client.prompt_multimodal(enforced_prompt, image_blocks, session_id=session_id)
+                else:
+                    full_text, usage = client.prompt(enforced_prompt, session_id=session_id)
+            except Exception as e2:
+                with _CLIENT_LOCK:
+                    if _ACTIVE_CLIENT:
+                        try:
+                            _ACTIVE_CLIENT.close()
+                        except Exception:
+                            pass
+                        _ACTIVE_CLIENT = None
+                if image_blocks:
+                    raise
+                logger.warning(f"Fresh ACP turn failed ({e2}); running direct agy CLI fallback...")
+                full_text, usage = _fallback_generate_with_agy_cli(enforced_prompt, model=selected_model)
 
-    # Check for content policy blocks from Google Antigravity
     lower_res = full_text.lower()
     if any(tok in lower_res for tok in ("prohibited use policy", "sensitive words", "prohibited_content", "generative ai prohibited")):
         try:
@@ -787,7 +945,6 @@ def generate_json(
         except ImportError:
             raise ValueError(f"Content policy block: {full_text.strip()[:200]}")
 
-    # Parse and validate JSON
     parsed = _extract_json_from_text(full_text)
     validated = schema.model_validate(parsed).model_dump()
 
@@ -802,10 +959,20 @@ def generate_json(
         "price_estimated": False,
         "local": True,
         "provider": "antigravity",
-        "session_id": client.session_id if client else session_id,
+        "session_id": used_session_id,
     }
-
     return validated, cost
+
+
+def generate_json(
+    prompt: str,
+    schema: Type[BaseModel],
+    model: Optional[str] = None,
+    timeout: float = DEFAULT_TIMEOUT,
+    session_id: Optional[str] = None,
+) -> Tuple[dict, Optional[dict]]:
+    """Complete a reasoning turn via Antigravity ACP and return (validated_dict, cost_dict)."""
+    return _run_acp_turn(prompt, schema, model=model, timeout=timeout, session_id=session_id)
 
 
 def generate_multimodal_json(
@@ -816,85 +983,8 @@ def generate_multimodal_json(
     timeout: float = DEFAULT_TIMEOUT,
     session_id: Optional[str] = None,
 ) -> Tuple[dict, Optional[dict]]:
-    """Complete a multimodal reasoning turn via Antigravity ACP and return (validated_dict, cost_dict).
-
-    Matches the exact interface and return signature of generate_json, accepting one or more images
-    (as file paths, bytes, or image dicts).
-    """
+    """Complete a multimodal reasoning turn via Antigravity ACP and return (validated_dict, cost_dict)."""
     if not images:
         raise ValueError("At least one image must be provided to generate_multimodal_json.")
-
     image_blocks = [format_image_block(img) for img in images]
-    selected_model = model or os.environ.get("ANTIGRAVITY_MODEL") or os.environ.get("LLM_MODEL") or "gemini-3.8-flash-high"
-    logger.info(f"Antigravity ACP generating multimodal structured response ({len(image_blocks)} images, model={selected_model}, session_id={session_id or 'auto'})...")
-
-    # Add strict JSON reminder to prompt
-    schema_json = json.dumps(schema.model_json_schema())
-    enforced_prompt = (
-        f"{prompt}\n\n"
-        f"Required JSON Schema:\n{schema_json}\n\n"
-        "CRITICAL INSTRUCTION: Respond ONLY with a single valid JSON object strictly matching the required schema. "
-        "Do NOT include any introductory or concluding text, explanations, or conversational filler."
-    )
-
-    full_text = ""
-    usage: dict = {}
-    client: Optional[AntigravityACPClient] = None
-
-    try:
-        client = get_or_create_client(model=selected_model, timeout=timeout, session_id=session_id)
-        full_text, usage = client.prompt_multimodal(enforced_prompt, image_blocks, session_id=session_id)
-    except Exception as e:
-        logger.warning(f"ACP stdio multimodal turn failed ({e}); attempting clean reconnection...")
-        # Reset active client
-        global _ACTIVE_CLIENT
-        with _CLIENT_LOCK:
-            if _ACTIVE_CLIENT:
-                try:
-                    _ACTIVE_CLIENT.close()
-                except Exception:
-                    pass
-                _ACTIVE_CLIENT = None
-
-        # Retry once with fresh ACP client
-        try:
-            client = get_or_create_client(model=selected_model, timeout=timeout, session_id=session_id)
-            full_text, usage = client.prompt_multimodal(enforced_prompt, image_blocks, session_id=session_id)
-        except Exception:
-            with _CLIENT_LOCK:
-                if _ACTIVE_CLIENT:
-                    try:
-                        _ACTIVE_CLIENT.close()
-                    except Exception:
-                        pass
-                    _ACTIVE_CLIENT = None
-            raise
-
-    # Check for content policy blocks from Google Antigravity
-    lower_res = full_text.lower()
-    if any(tok in lower_res for tok in ("prohibited use policy", "sensitive words", "prohibited_content", "generative ai prohibited")):
-        try:
-            import gemini_worker
-            raise gemini_worker.GeminiBlockedError(f"Antigravity safety filter blocked prompt: {full_text.strip()[:200]}")
-        except ImportError:
-            raise ValueError(f"Content policy block: {full_text.strip()[:200]}")
-
-    # Parse and validate JSON
-    parsed = _extract_json_from_text(full_text)
-    validated = schema.model_validate(parsed).model_dump()
-
-    cost = {
-        "input_tokens": int(usage.get("inputTokens") or usage.get("input_tokens") or 0),
-        "output_tokens": int(usage.get("outputTokens") or usage.get("output_tokens") or 0),
-        "thinking_tokens": int(usage.get("thoughtTokens") or usage.get("thinking_tokens") or 0),
-        "input_cost": 0.0,
-        "output_cost": 0.0,
-        "total_cost": 0.0,
-        "model": selected_model,
-        "price_estimated": False,
-        "local": True,
-        "provider": "antigravity",
-        "session_id": client.session_id if client else session_id,
-    }
-
-    return validated, cost
+    return _run_acp_turn(prompt, schema, model=model, timeout=timeout, session_id=session_id, image_blocks=image_blocks)

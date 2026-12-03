@@ -40,7 +40,6 @@ try:
     av.open = _safe_av_open
 except Exception:
     pass
-import sys
 import tempfile
 import threading
 import time

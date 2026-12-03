@@ -447,9 +447,12 @@ def _auto_place(video_path, text, target_box_width, hook_filename, font_scale, s
     # and only fall back to the caption-only rule when it does not.
     pictures = hook_placement.content_bands(ranges, 0.0, window_end)
     frames = hook_placement.detect_faces(video_path, 0.0, window_end)
+    has_content_bands = any(isinstance(r, dict) and r.get("content") for r in ranges)
     if frames is None:
-        print("   ℹ️ Hook placement: no frames read, keeping the top spot.")
-        return None
+        if not has_content_bands:
+            print("   ℹ️ Hook placement: no frames read, keeping the top spot.")
+            return None
+        frames = []
 
     dims = {1.0: first_dims}
 
@@ -472,9 +475,12 @@ def _auto_place(video_path, text, target_box_width, hook_filename, font_scale, s
     if y is None:
         print("   ℹ️ Hook placement: no spot clears the captions, keeping the top spot.")
         return None
-    # The temp PNG holds the last size measured: render the chosen one again.
-    _, w, h = create_hook_image(text, target_box_width, hook_filename,
-                                font_scale=font_scale * rel, style=style, font=font)
+    # Avoid re-rendering if the final scale already matches the initial PNG (rel == 1.0).
+    if rel != 1.0:
+        _, w, h = create_hook_image(text, target_box_width, hook_filename,
+                                    font_scale=font_scale * rel, style=style, font=font)
+    else:
+        w, h = dims[1.0]
     n_faces = sum(len(f) for f in frames)
     print(f"   🎯 Hook placement: y={y:.2f} scale={rel:g} face cover={cost:.2f} "
           f"({n_faces} faces in {len(frames)} frames, bands={bands})")

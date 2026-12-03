@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef, useMemo } from 'react';
+import React, { useState, useEffect, useRef, useMemo, lazy, Suspense } from 'react';
 import { Upload, Sparkles, Youtube, Instagram, Share2, ChevronDown, Check, Activity, LayoutDashboard, Settings, Plus, History, X, Terminal, Shield, LayoutGrid, Image, Globe, RotateCcw, Calendar, AlertTriangle, KeyRound, Bot, Users, Smartphone, ExternalLink, Copy, CheckCircle2, Mail, Loader2, Download, Menu, Lock, Rocket } from 'lucide-react';
 import KeyInput from './components/KeyInput';
 import AiProviderSelector from './components/AiProviderSelector';
@@ -7,14 +7,14 @@ import McpConnectCard from './components/McpConnectCard';
 import ResultCard from './components/ResultCard';
 import ProcessingAnimation from './components/ProcessingAnimation';
 // import Gallery from './components/Gallery';
-import ThumbnailStudio from './components/ThumbnailStudio';
-import SaaShortsTab from './components/SaaShortsTab';
-import AiAssistantTab from './components/AiAssistantTab';
-import UGCGallery from './components/UGCGallery';
-import ScheduleWeekModal from './components/ScheduleWeekModal';
-import SmartScheduleModal from './components/SmartScheduleModal';
-import ClipEditor from './components/ClipEditor';
-import ReframeEditor from './components/ReframeEditor';
+const ThumbnailStudio = lazy(() => import('./components/ThumbnailStudio'));
+const SaaShortsTab = lazy(() => import('./components/SaaShortsTab'));
+const AiAssistantTab = lazy(() => import('./components/AiAssistantTab'));
+const UGCGallery = lazy(() => import('./components/UGCGallery'));
+const ScheduleWeekModal = lazy(() => import('./components/ScheduleWeekModal'));
+const SmartScheduleModal = lazy(() => import('./components/SmartScheduleModal'));
+const ClipEditor = lazy(() => import('./components/ClipEditor'));
+const ReframeEditor = lazy(() => import('./components/ReframeEditor'));
 import UsageMeter from './components/UsageMeter';
 import TopUpModal from './components/TopUpModal';
 import WatermarkModal, { watermarkNoticeDismissed } from './components/WatermarkModal';
@@ -27,8 +27,8 @@ import TrialUpgradeModal from './components/TrialUpgradeModal';
 import LoginModal from './components/LoginModal';
 import TrialGate from './components/TrialGate';
 import AdvancedBanner from './components/AdvancedBanner';
-import HistoryTab from './components/HistoryTab';
-import AutopilotTab from './components/AutopilotTab';
+const HistoryTab = lazy(() => import('./components/HistoryTab'));
+const AutopilotTab = lazy(() => import('./components/AutopilotTab'));
 import ProfileMenu from './components/ProfileMenu';
 import Modal from './components/ui/Modal';
 import { useAuth } from './contexts/AuthContext';
@@ -859,58 +859,66 @@ function App() {
   const handleResetRef = useRef(null);
 
   useEffect(() => {
-    let interval;
+    let timerId = null;
+    let cancelled = false;
     let failures = 0;
-    if ((status === 'processing' || status === 'completed') && jobId) {
-      interval = setInterval(async () => {
-        try {
-          const data = await pollJob(jobId);
-          failures = 0;
-          console.log("Job status:", data);
 
-          // Update results if available (real-time)
-          if (data.result) {
-            setResults(data.result);
-          }
+    const tick = async () => {
+      if (cancelled) return;
+      let shouldContinue = true;
+      try {
+        const data = await pollJob(jobId);
+        if (cancelled) return;
+        failures = 0;
 
-          if (data.partial) setPartialJob(data.partial);
-          setQueueInfo(data.status === 'queued' && data.queue ? data.queue : null);
-
-          if (data.status === 'completed') {
-            setQueueInfo(null);
-            setStatus('complete');
-            clearInterval(interval);
-            refreshMe();
-          } else if (data.status === 'failed') {
-            setStatus('error');
-            const errorMsg = data.error || (data.logs && data.logs.length > 0 ? data.logs[data.logs.length - 1] : "Process failed");
-            setJobError(readableError(errorMsg));
-            setLogs(prev => [...prev, "Error: " + errorMsg]);
-            clearInterval(interval);
-            refreshMe();
-          } else {
-            // Update logs if available
-            if (data.logs) {
-              setLogs(data.logs);
-              setLogTimes(data.log_times || []);
-            }
-          }
-        } catch (e) {
-          console.error("Polling error", e);
-          failures += 1;
-          if (pollFailureAction(e, failures) === 'gone') {
-            clearInterval(interval);
-            // Back to idle (which drops the saved session) and on to History,
-            // where a finished job's clips are kept.
-            handleResetRef.current();
-            setSessionRecovered(false);
-            setJobGone(true);
-            if (historyAvailableRef.current) setActiveTab('history');
-          }
+        // Update results if available (real-time)
+        if (data.result) {
+          setResults(data.result);
         }
-      }, 2000);
+
+        if (data.partial) setPartialJob(data.partial);
+        setQueueInfo(data.status === 'queued' && data.queue ? data.queue : null);
+
+        if (data.status === 'completed') {
+          shouldContinue = false;
+          setQueueInfo(null);
+          setStatus('complete');
+          refreshMe();
+        } else if (data.status === 'failed') {
+          shouldContinue = false;
+          setStatus('error');
+          const errorMsg = data.error || (data.logs && data.logs.length > 0 ? data.logs[data.logs.length - 1] : "Process failed");
+          setJobError(readableError(errorMsg));
+          setLogs(prev => [...prev, "Error: " + errorMsg]);
+          refreshMe();
+        } else if (data.logs) {
+          setLogs(prev => (prev.length === data.logs.length ? prev : data.logs));
+          setLogTimes(prev => (prev.length === (data.log_times || []).length ? prev : (data.log_times || [])));
+        }
+      } catch (e) {
+        if (cancelled) return;
+        console.error("Polling error", e);
+        failures += 1;
+        if (pollFailureAction(e, failures) === 'gone') {
+          shouldContinue = false;
+          handleResetRef.current();
+          setSessionRecovered(false);
+          setJobGone(true);
+          if (historyAvailableRef.current) setActiveTab('history');
+        }
+      }
+      if (!cancelled && shouldContinue) {
+        timerId = setTimeout(tick, 2000);
+      }
+    };
+
+    if ((status === 'processing' || status === 'completed') && jobId) {
+      timerId = setTimeout(tick, 2000);
     }
-    return () => clearInterval(interval);
+    return () => {
+      cancelled = true;
+      if (timerId) clearTimeout(timerId);
+    };
   }, [status, jobId, refreshMe]);
 
 
@@ -1985,12 +1993,16 @@ function App() {
 
           {/* View: AI Assistant */}
           {activeTab === 'assistant' && (
-            <AiAssistantTab onViewJobInGenerator={handleViewJobInGenerator} />
+            <Suspense fallback={<div className="p-8 text-sm text-muted">Cargando...</div>}>
+              <AiAssistantTab onViewJobInGenerator={handleViewJobInGenerator} />
+            </Suspense>
           )}
 
           {/* View: SaaS Shorts */}
           {activeTab === 'saasshorts' && (
-            <SaaShortsTab geminiApiKey={apiKey} aiProvider={aiProvider} elevenLabsKey={elevenLabsKey} falKey={falKey} uploadPostKey={uploadPostKey} uploadUserId={uploadUserId} managed={isManaged} />
+            <Suspense fallback={<div className="p-8 text-sm text-muted">Cargando...</div>}>
+              <SaaShortsTab geminiApiKey={apiKey} aiProvider={aiProvider} elevenLabsKey={elevenLabsKey} falKey={falKey} uploadPostKey={uploadPostKey} uploadUserId={uploadUserId} managed={isManaged} />
+            </Suspense>
           )}
 
           {/* View: AI Agent */}
@@ -2113,7 +2125,9 @@ function App() {
           {activeTab === 'ugc-gallery' && (
             <div className="h-full overflow-y-auto custom-scrollbar animate-fade">
               <div className="max-w-6xl mx-auto p-4 sm:p-6 md:p-8">
-                <UGCGallery />
+                <Suspense fallback={<div className="p-8 text-sm text-muted">Cargando...</div>}>
+                  <UGCGallery />
+                </Suspense>
               </div>
             </div>
           )}
@@ -2123,11 +2137,13 @@ function App() {
             <div className="h-full overflow-y-auto custom-scrollbar animate-fade">
               <div className="max-w-6xl mx-auto p-4 sm:p-6 md:p-8">
                 {isSignedIn ? (
-                  <AutopilotTab
-                    onOpenProject={restoreProject}
-                    onUpgrade={() => (isManaged ? openUpsell({ source: 'autopilot' }) : setShowPlanChoice(true))}
-                    justConnected={autopilotConnected}
-                  />
+                  <Suspense fallback={<div className="p-8 text-sm text-muted">Cargando...</div>}>
+                    <AutopilotTab
+                      onOpenProject={restoreProject}
+                      onUpgrade={() => (isManaged ? openUpsell({ source: 'autopilot' }) : setShowPlanChoice(true))}
+                      justConnected={autopilotConnected}
+                    />
+                  </Suspense>
                 ) : (
                   <div className="max-w-2xl mx-auto card p-8 text-center">
                     <Rocket size={28} className="mx-auto mb-4 text-brass" />
@@ -2157,14 +2173,17 @@ function App() {
                     <button onClick={() => setShowLogin(true)} className="btn-primary">sign in</button>
                   </div>
                 ) : (
-                  <HistoryTab onReopenProject={restoreProject} />
+                  <Suspense fallback={<div className="p-8 text-sm text-muted">Cargando...</div>}>
+                    <HistoryTab onReopenProject={restoreProject} />
+                  </Suspense>
                 )}
               </div>
             </div>
           )}
 
           {activeTab === 'thumbnails' && (
-            <ThumbnailStudio
+            <Suspense fallback={<div className="p-8 text-sm text-muted">Cargando...</div>}>
+              <ThumbnailStudio
               geminiApiKey={apiKey}
               aiProvider={aiProvider}
               uploadPostKey={uploadPostKey}
@@ -2177,6 +2196,7 @@ function App() {
                 handleProcess({ type: 'thumbnail_session', payload: sessionId, acknowledged: true });
               }}
             />
+            </Suspense>
           )}
 
           {/* View: Gallery */}
@@ -2590,15 +2610,19 @@ function App() {
         </div>
       </Modal>
 
-      <ScheduleWeekModal
-        isOpen={showScheduleWeek}
-        onClose={() => setShowScheduleWeek(false)}
-        clips={results?.clips || []}
-        jobId={jobId}
-        uploadPostKey={uploadPostKey}
-        uploadUserId={uploadUserId}
-        isManaged={isManaged}
-      />
+      {showScheduleWeek && (
+        <Suspense fallback={null}>
+          <ScheduleWeekModal
+            isOpen={showScheduleWeek}
+            onClose={() => setShowScheduleWeek(false)}
+            clips={results?.clips || []}
+            jobId={jobId}
+            uploadPostKey={uploadPostKey}
+            uploadUserId={uploadUserId}
+            isManaged={isManaged}
+          />
+        </Suspense>
+      )}
 
       {/* Pre-flight quality gate */}
       {qualityGate && (
@@ -2628,22 +2652,26 @@ function App() {
 
 
       {editingClip !== null && results?.clips?.[editingClip] && (
-        <ClipEditor
-          jobId={jobId}
-          clipIndex={editingClip}
-          clipTitle={results.clips[editingClip].video_title_for_youtube_short || ''}
-          onClose={() => setEditingClip(null)}
-          onRerendered={handleClipRerendered}
-        />
+        <Suspense fallback={null}>
+          <ClipEditor
+            jobId={jobId}
+            clipIndex={editingClip}
+            clipTitle={results.clips[editingClip].video_title_for_youtube_short || ''}
+            onClose={() => setEditingClip(null)}
+            onRerendered={handleClipRerendered}
+          />
+        </Suspense>
       )}
       {reframingClip !== null && results?.clips?.[reframingClip] && (
-        <ReframeEditor
-          jobId={jobId}
-          clipIndex={reframingClip}
-          clipTitle={results.clips[reframingClip].video_title_for_youtube_short || ''}
-          onClose={() => setReframingClip(null)}
-          onReframed={handleClipRerendered}
-        />
+        <Suspense fallback={null}>
+          <ReframeEditor
+            jobId={jobId}
+            clipIndex={reframingClip}
+            clipTitle={results.clips[reframingClip].video_title_for_youtube_short || ''}
+            onClose={() => setReframingClip(null)}
+            onReframed={handleClipRerendered}
+          />
+        </Suspense>
       )}
       {showLogin && <LoginModal onClose={() => setShowLogin(false)} queued={typeof peekPendingJob()?.data?.payload === 'string'} />}
       {showSurvey && <OnboardingSurvey onDone={() => setSurveyDone(true)} />}
@@ -2687,12 +2715,16 @@ function App() {
           onClose={() => setShowTrialUpgrade(false)}
         />
       )}
-      <SmartScheduleModal
-        isOpen={showSmartScheduleModal}
-        onClose={() => setShowSmartScheduleModal(false)}
-        clips={results?.clips || []}
-        jobId={jobId}
-      />
+      {showSmartScheduleModal && (
+        <Suspense fallback={null}>
+          <SmartScheduleModal
+            isOpen={showSmartScheduleModal}
+            onClose={() => setShowSmartScheduleModal(false)}
+            clips={results?.clips || []}
+            jobId={jobId}
+          />
+        </Suspense>
+      )}
     </div>
   );
 }

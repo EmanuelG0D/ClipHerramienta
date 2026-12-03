@@ -146,7 +146,7 @@ def reground(clip_path, clip, transcript, start, end) -> Optional[dict]:
     in place from the clip's frames. Returns what changed (also stored under
     ``clip['hook_grounding']``), or None when skipped or failed."""
     api_key = os.getenv("GEMINI_API_KEY")
-    if not api_key:
+    if not api_key or api_key == "antigravity":
         print("   🪝 Hook grounding skipped: needs a Gemini key (frames), "
               "keeping the transcript hook.")
         return None

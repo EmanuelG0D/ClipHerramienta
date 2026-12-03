@@ -9,11 +9,11 @@ const backend = process.env.VITE_PROXY_TARGET || 'http://backend:8000'
 const renderer = process.env.VITE_RENDER_TARGET || 'http://renderer:3100'
 
 // https://vitejs.dev/config/
-export default defineConfig({
+export default defineConfig(({ command }) => ({
   // seo() runs on build only. It injects the crawler-visible homepage content
   // into #root and emits the static /alternatives pages, sitemap.xml and
   // llms.txt. See vite-plugin-seo.js.
-  plugins: [react(), seo()],
+  plugins: [react(), ...(command === 'build' ? [seo()] : [])],
   // The free tools (/youtube-transcript-generator and friends) are static
   // pages emitted by seo(); their behaviour ships as small standalone entries
   // with no React in them. vite-plugin-seo.js finds each entry's hashed file
@@ -43,4 +43,4 @@ export default defineConfig({
       '/render': { target: renderer, changeOrigin: true },
     }
   }
-})
+}))

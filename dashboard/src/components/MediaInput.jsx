@@ -173,19 +173,25 @@ export default function MediaInput({ onProcess, isProcessing, onViewJob }) {
         }
     }, []);
 
+    const lastCheckedUrlRef = useRef('');
+
     // Verificación automática en segundo plano de enlaces ya procesados
     useEffect(() => {
-        if (mode !== 'url' || !url || url.trim().length < 10) {
+        const trimmed = url ? url.trim() : '';
+        if (mode !== 'url' || trimmed.length < 10) {
             setUsedUrlInfo(null);
+            lastCheckedUrlRef.current = '';
             return;
         }
+        if (lastCheckedUrlRef.current === trimmed) return;
         let active = true;
         const timer = setTimeout(async () => {
             try {
-                const res = await fetch(getApiUrl(`/api/check-url?url=${encodeURIComponent(url.trim())}`));
+                const res = await fetch(getApiUrl(`/api/check-url?url=${encodeURIComponent(trimmed)}`));
                 if (!res.ok) return;
                 const data = await res.json();
                 if (active) {
+                    lastCheckedUrlRef.current = trimmed;
                     setUsedUrlInfo(data?.used ? data : null);
                 }
             } catch {
@@ -215,13 +221,15 @@ export default function MediaInput({ onProcess, isProcessing, onViewJob }) {
         } catch { /* ignore */ }
 
         if (mode === 'url' && url) {
+            const trimmed = url.trim();
             let info = usedUrlInfo;
-            if (!info) {
+            if (!info && lastCheckedUrlRef.current !== trimmed) {
                 setCheckingUrl(true);
                 try {
-                    const res = await fetch(getApiUrl(`/api/check-url?url=${encodeURIComponent(url.trim())}`));
+                    const res = await fetch(getApiUrl(`/api/check-url?url=${encodeURIComponent(trimmed)}`));
                     if (res.ok) {
                         const data = await res.json();
+                        lastCheckedUrlRef.current = trimmed;
                         if (data?.used) {
                             info = data;
                             setUsedUrlInfo(data);

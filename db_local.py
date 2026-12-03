@@ -17,14 +17,20 @@ DATA_DIR = os.path.join(PROJECT_ROOT, "data")
 DB_PATH = os.path.join(DATA_DIR, "openshorts.db")
 
 
-def _get_connection() -> sqlite3.Connection:
-    """Return a thread-safe connection with WAL mode and foreign keys enabled."""
-    os.makedirs(DATA_DIR, exist_ok=True)
+import contextlib as _contextlib
+
+_WAL_READY = False
+
+
+def _get_connection():
+    """Return a closing-wrapped thread-safe connection with foreign keys and busy timeout."""
+    if not _WAL_READY:
+        os.makedirs(DATA_DIR, exist_ok=True)
     conn = sqlite3.connect(DB_PATH, timeout=30.0)
     conn.row_factory = sqlite3.Row
-    conn.execute("PRAGMA journal_mode=WAL;")
     conn.execute("PRAGMA foreign_keys=ON;")
-    return conn
+    conn.execute("PRAGMA busy_timeout=30000;")
+    return _contextlib.closing(conn)
 
 
 def init_db() -> None:
@@ -65,7 +71,12 @@ def init_db() -> None:
             CREATE INDEX IF NOT EXISTS idx_messages_conv ON messages(conversation_id, created_at);
             CREATE INDEX IF NOT EXISTS idx_tasks_conv ON assistant_tasks(conversation_id, created_at);
             CREATE INDEX IF NOT EXISTS idx_tasks_job ON assistant_tasks(job_id);
+            CREATE INDEX IF NOT EXISTS idx_conversations_updated ON conversations(updated_at DESC);
         """)
+        conn.execute("PRAGMA journal_mode=WAL;")
+        conn.execute("PRAGMA synchronous=NORMAL;")
+        global _WAL_READY
+        _WAL_READY = True
 
         # Migration: ensure context_json and agy_session_id columns exist in conversations
         cur = conn.execute("PRAGMA table_info(conversations)")
@@ -159,9 +170,22 @@ def update_conversation_context(conv_id: str, context: Dict[str, Any]) -> bool:
 
 def patch_conversation_context(conv_id: str, updates: Dict[str, Any]) -> Dict[str, Any]:
     """Atomically patch specific fields in the conversation context."""
-    ctx = get_conversation_context(conv_id)
-    ctx.update(updates)
-    update_conversation_context(conv_id, ctx)
+    now = time.time()
+    with _get_connection() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        row = conn.execute("SELECT context_json FROM conversations WHERE id = ?", (conv_id,)).fetchone()
+        ctx: Dict[str, Any] = {}
+        if row and row["context_json"]:
+            try:
+                ctx = json.loads(row["context_json"])
+            except Exception:
+                ctx = {}
+        ctx.update(updates)
+        conn.execute(
+            "UPDATE conversations SET context_json = ?, updated_at = ? WHERE id = ?",
+            (json.dumps(ctx), now, conv_id),
+        )
+        conn.commit()
     return ctx
 
 

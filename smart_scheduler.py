@@ -1,9 +1,12 @@
 import os
 import json
+import threading
 import uuid
 from datetime import datetime, timedelta, time as dtime
 from typing import List, Dict, Any, Optional
 from pathlib import Path
+
+_QUEUE_LOCK = threading.Lock()
 
 DATA_DIR = Path(__file__).resolve().parent / "data"
 QUEUE_FILE = DATA_DIR / "schedule_queue.json"
@@ -38,8 +41,10 @@ def load_queue() -> Dict[str, Any]:
 
 def save_queue(data: Dict[str, Any]):
     ensure_data_dir()
-    with open(QUEUE_FILE, "w", encoding="utf-8") as f:
+    tmp = QUEUE_FILE.with_name(f".{QUEUE_FILE.name}.{uuid.uuid4().hex[:8]}.tmp")
+    with open(tmp, "w", encoding="utf-8") as f:
         json.dump(data, f, indent=2, ensure_ascii=False)
+    os.replace(tmp, QUEUE_FILE)
 
 def get_next_available_slots(count: int, start_after: Optional[datetime] = None) -> List[datetime]:
     """
@@ -57,19 +62,22 @@ def get_next_available_slots(count: int, start_after: Optional[datetime] = None)
         parsed_slots.append(dtime(hour=int(parts[0]), minute=int(parts[1])))
     parsed_slots.sort()
 
-    # Obtener fechas/horas ocupadas en la cola que están pendientes por publicar
+    now = datetime.now() if start_after is None else start_after
+
+    # Obtener fechas/horas ocupadas: pendientes en cola local o ya programadas a futuro en Meta
     occupied_datetimes = set()
     for item in queue_data.get("queue", []):
-        if item.get("status") in ["scheduled", "publishing"]:
-            dt_str = item.get("scheduled_datetime")
-            if dt_str:
-                try:
-                    dt = datetime.fromisoformat(dt_str)
-                    occupied_datetimes.add(dt.strftime("%Y-%m-%d %H:%M"))
-                except ValueError:
-                    pass
+        status = item.get("status")
+        dt_str = item.get("scheduled_datetime")
+        if not dt_str:
+            continue
+        try:
+            dt = datetime.fromisoformat(dt_str)
+        except ValueError:
+            continue
+        if status in ("scheduled", "publishing", "scheduled_meta") or (status == "published" and dt > now):
+            occupied_datetimes.add(dt.strftime("%Y-%m-%d %H:%M"))
 
-    now = datetime.now() if start_after is None else start_after
     # Meta requiere al menos 20 minutos en el futuro para programar
     min_future_time = now + timedelta(minutes=25)
 
@@ -153,48 +161,54 @@ def add_batch_to_queue(job_id: str, planned_clips: List[Dict[str, Any]]) -> List
     """
     Registra clips planificados en la cola persistente schedule_queue.json
     """
-    queue_data = load_queue()
-    items_added = []
+    with _QUEUE_LOCK:
+        queue_data = load_queue()
+        items_added = []
 
-    for clip in planned_clips:
-        item_id = str(uuid.uuid4())
-        record = {
-            "id": item_id,
-            "job_id": job_id,
-            "clip_index": clip.get("clip_index") or clip.get("index") or 0,
-            "video_url": clip.get("video_url") or clip.get("url") or "",
-            "video_path": clip.get("video_path") or clip.get("path") or "",
-            "title": clip.get("title") or clip.get("video_title_for_facebook") or clip.get("video_title_for_youtube_short") or clip.get("viral_hook_text") or clip.get("headline") or "",
-            "description": clip.get("description") or clip.get("video_description_for_facebook") or clip.get("video_description_for_tiktok") or clip.get("video_description_for_instagram") or clip.get("caption") or "",
-            "scheduled_datetime": clip.get("scheduled_datetime"),
-            "display_slot": clip.get("display_slot"),
-            "status": "scheduled",  # scheduled, processing, published, failed
-            "platform": "facebook",
-            "created_at": datetime.now().isoformat(),
-            "published_at": None,
-            "error": None
-        }
-        queue_data["queue"].append(record)
-        items_added.append(record)
+        for clip in planned_clips:
+            item_id = str(uuid.uuid4())
+            record = {
+                "id": item_id,
+                "job_id": job_id,
+                "clip_index": clip.get("clip_index") or clip.get("index") or 0,
+                "video_url": clip.get("video_url") or clip.get("url") or "",
+                "video_path": clip.get("video_path") or clip.get("path") or "",
+                "title": clip.get("title") or clip.get("video_title_for_facebook") or clip.get("video_title_for_youtube_short") or clip.get("viral_hook_text") or clip.get("headline") or "",
+                "description": clip.get("description") or clip.get("video_description_for_facebook") or clip.get("video_description_for_tiktok") or clip.get("video_description_for_instagram") or clip.get("caption") or "",
+                "scheduled_datetime": clip.get("scheduled_datetime"),
+                "display_slot": clip.get("display_slot"),
+                "status": "scheduled",  # scheduled, publishing, scheduled_meta, published, failed
+                "platform": "facebook",
+                "created_at": datetime.now().isoformat(),
+                "published_at": None,
+                "error": None
+            }
+            queue_data["queue"].append(record)
+            items_added.append(record)
 
-    save_queue(queue_data)
-    return items_added
+        save_queue(queue_data)
+        return items_added
 
 def update_item_status(item_id: str, status: str, error: Optional[str] = None):
-    queue_data = load_queue()
-    for item in queue_data["queue"]:
-        if item.get("id") == item_id:
-            item["status"] = status
-            if status == "published":
-                item["published_at"] = datetime.now().isoformat()
-            if error:
-                item["error"] = error
-            break
-    save_queue(queue_data)
+    with _QUEUE_LOCK:
+        queue_data = load_queue()
+        for item in queue_data["queue"]:
+            if item.get("id") == item_id:
+                item["status"] = status
+                if status in ("published", "scheduled_meta"):
+                    item["published_at"] = datetime.now().isoformat()
+                if error:
+                    item["error"] = error
+                break
+        save_queue(queue_data)
 
 def get_queue_items(limit: int = 50) -> List[Dict[str, Any]]:
-    queue_data = load_queue()
-    items = queue_data.get("queue", [])
-    # Ordenar por fecha programada
-    items.sort(key=lambda x: x.get("scheduled_datetime", ""), reverse=False)
-    return items[:limit]
+    with _QUEUE_LOCK:
+        queue_data = load_queue()
+        items = list(queue_data.get("queue", []))
+    now_iso = datetime.now().isoformat()
+    upcoming = [x for x in items if x.get("status") in ("scheduled", "publishing", "scheduled_meta") or x.get("scheduled_datetime", "") >= now_iso]
+    past = [x for x in items if x not in upcoming]
+    upcoming.sort(key=lambda x: x.get("scheduled_datetime", ""))
+    past.sort(key=lambda x: x.get("scheduled_datetime", ""), reverse=True)
+    return (upcoming + past)[:limit]

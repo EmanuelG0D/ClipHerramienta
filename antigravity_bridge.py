@@ -61,9 +61,10 @@ async def health_check():
 async def list_models():
     auth = antigravity_acp.check_auth_status(timeout=5.0)
     models_list = auth.get("models") or [
-        {"modelId": "gemini-3.8-flash-high", "name": "Gemini 3.8 Flash (High)"},
-        {"modelId": "gemini-3.8-flash-medium", "name": "Gemini 3.8 Flash (Medium)"},
-        {"modelId": "claude-sonnet-4-6", "name": "Claude Sonnet 4.6 (Thinking)"},
+        {"modelId": "gemini-4-hydrogen-medium", "name": "Gemini 4 Hydrogen (Medium)"},
+        {"modelId": "gemini-4-hydrogen-high", "name": "Gemini 4 Hydrogen (High)"},
+        {"modelId": "gemini-4-neon-medium", "name": "Gemini 4 Neon (Medium)"},
+        {"modelId": "claude-sonnet-5-5-medium", "name": "Claude Sonnet 5.5 (Medium)"},
     ]
     return {
         "object": "list",
@@ -89,7 +90,7 @@ async def chat_completions(request: Request):
         raise HTTPException(status_code=400, detail="Invalid JSON body")
 
     messages = body.get("messages", [])
-    model = body.get("model") or "gemini-3.8-flash-high"
+    model = body.get("model") or antigravity_acp.DEFAULT_ANTIGRAVITY_MODEL
 
     # Assemble prompt from messages
     prompt_parts = []

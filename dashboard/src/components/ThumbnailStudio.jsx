@@ -19,7 +19,18 @@ function errorDetail(text) {
 function DragDropZone({ label, accept, onFile, file, onClear, icon }) {
   const Icon = icon;
   const [isDragging, setIsDragging] = useState(false);
+  const [previewUrl, setPreviewUrl] = useState(null);
   const inputRef = useRef(null);
+
+  useEffect(() => {
+    if (!file || !file.type?.startsWith('image/')) {
+      setPreviewUrl(null);
+      return;
+    }
+    const url = URL.createObjectURL(file);
+    setPreviewUrl(url);
+    return () => URL.revokeObjectURL(url);
+  }, [file]);
 
   const handleDrop = useCallback((e) => {
     e.preventDefault();
@@ -37,8 +48,8 @@ function DragDropZone({ label, accept, onFile, file, onClear, icon }) {
     return (
       <div className="relative border border-rule2 rounded-card p-3 bg-paper3">
         <div className="flex items-center gap-3">
-          {file.type?.startsWith('image/') ? (
-            <img src={URL.createObjectURL(file)} className="w-12 h-12 rounded-input object-cover" alt="" />
+          {previewUrl ? (
+            <img src={previewUrl} className="w-12 h-12 rounded-input object-cover" alt="" />
           ) : (
             <div className="w-12 h-12 rounded-input bg-paper2 border border-rule flex items-center justify-center">
               <Icon size={18} className="text-muted" />
@@ -89,6 +100,16 @@ export default function ThumbnailStudio({ geminiApiKey, aiProvider = null, uploa
   // Step management
   const [step, setStep] = useState(0);
   const [mode, setMode] = useState(null); // 'video' or 'manual'
+  const publishIntervalRef = useRef(null);
+
+  useEffect(() => {
+    return () => {
+      if (publishIntervalRef.current) {
+        clearInterval(publishIntervalRef.current);
+        publishIntervalRef.current = null;
+      }
+    };
+  }, []);
 
   // Step 1 state
   const [videoFile, setVideoFile] = useState(null);
@@ -419,26 +440,31 @@ export default function ThumbnailStudio({ geminiApiKey, aiProvider = null, uploa
 
       // Poll for status every 2 seconds (upload can take minutes for large videos)
       await new Promise((resolve, reject) => {
+        if (publishIntervalRef.current) clearInterval(publishIntervalRef.current);
         const interval = setInterval(async () => {
           try {
             const statusRes = await apiFetch(`/api/thumbnail/publish/status/${publish_id}`);
-            if (!statusRes.ok) { clearInterval(interval); reject(new Error('Status check failed')); return; }
+            if (!statusRes.ok) { clearInterval(interval); publishIntervalRef.current = null; reject(new Error('Status check failed')); return; }
             const statusData = await statusRes.json();
 
             if (statusData.status === 'done') {
               clearInterval(interval);
+              publishIntervalRef.current = null;
               setPublishResult({ success: true, data: statusData.result });
               resolve();
             } else if (statusData.status === 'failed') {
               clearInterval(interval);
+              publishIntervalRef.current = null;
               reject(new Error(statusData.error || 'Upload failed'));
             }
             // 'uploading' → keep polling
           } catch (e) {
             clearInterval(interval);
+            publishIntervalRef.current = null;
             reject(e);
           }
         }, 2000);
+        publishIntervalRef.current = interval;
       });
 
     } catch (e) {

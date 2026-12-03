@@ -610,6 +610,8 @@ def analyze_scenes_strategy(video_path, scenes):
     Analyzes each scene to determine if it should be TRACK (Single person) or GENERAL (Group/Wide).
     Returns list of strategies corresponding to scenes.
     """
+    if not face_detection:
+        return ['GENERAL'] * len(scenes)
     cap = cv2.VideoCapture(video_path)
     strategies = []
 
@@ -1043,7 +1045,9 @@ def _download_youtube_video(url, output_dir=".", on_audio=None, allow_paid=True,
             return ('bestvideo[vcodec^=avc1][height<=720][ext=mp4]+bestaudio[ext=m4a]/'
                     'bestvideo[vcodec^=avc1][height<=720]+bestaudio/'
                     'best[height<=720][ext=mp4]/best[height<=720]/best')
-        return ('bestvideo[height<=1080][ext=mp4]+bestaudio[ext=m4a]/'
+        return ('bestvideo[vcodec^=avc1][height<=1080][ext=mp4]+bestaudio[ext=m4a]/'
+                'bestvideo[vcodec^=avc1][height<=1080]+bestaudio/'
+                'bestvideo[height<=1080][ext=mp4]+bestaudio[ext=m4a]/'
                 'bestvideo[height<=1080]+bestaudio/'
                 'best[height<=1080][ext=mp4]/best[ext=mp4]/best')
 
@@ -1164,7 +1168,7 @@ def _download_youtube_video(url, output_dir=".", on_audio=None, allow_paid=True,
         # 25-sep-2026); a finished 6.7 h livestream is ~13 GB whole.
         _start_sec = max(0.0, float(os.environ.get("SOURCE_START_SECONDS", "0") or 0))
         ranged = False
-        if _range_cap or _start_sec > 0:
+        if _start_sec > 0:
             ranged = True
         elif _range_cap:
             _dur = info.get('duration')
@@ -2206,9 +2210,10 @@ def transcribe_video(video_path, slot_timeout=None):
 
     print(f"   Detected language '{transcript['language']}', "
           f"{len(transcript['segments'])} segments")
-    for segment in transcript['segments']:
-        # Print progress to keep user informed (and prevent timeouts feeling)
+    for segment in transcript['segments'][:5]:
         print(f"   [{segment['start']:.2f}s -> {segment['end']:.2f}s] {segment['text']}")
+    if len(transcript['segments']) > 5:
+        print(f"   ... ({len(transcript['segments']) - 5} more segments)")
 
     return transcript
 
@@ -2256,6 +2261,7 @@ def _run_gemini_stage(client, model_name, prompt, schema):
                 '500', 'INTERNAL', 'overloaded', 'Deadline',
                 'empty response body', 'did not contain a JSON object',
                 'Failed to parse Gemini JSON response',
+                'Could not parse valid JSON', 'Empty response text',
                 # OpenAI-compatible servers: model still loading, busy, or a
                 # small model that skipped a required field this time.
                 'ConnectError', 'ReadTimeout', 'RemoteProtocolError', '502', '504',
@@ -2298,14 +2304,16 @@ def _run_stage_split(client, model_name, items, build_prompt, schema, key, costs
 
 def score_batch_size():
     """Transcript windows per scoring call: ``LLM_SCORE_BATCH`` if set, else
-    8 for Gemini (1M context) and 3 for an OpenAI-compatible server."""
+    8 for Gemini/Antigravity (large context) and 3 for an OpenAI-compatible server."""
     raw = os.environ.get("LLM_SCORE_BATCH", "").strip()
     if raw:
         try:
             return max(1, int(raw))
         except ValueError:
             pass
-    return 3 if llm_backend.active() else 8
+    if llm_backend.active():
+        return 8 if llm_backend.provider() == "antigravity" else 3
+    return 8
 
 
 def get_viral_clips(transcript_result, video_duration, viewer_clips=None, video_title=None):
@@ -2402,10 +2410,42 @@ def get_viral_clips(transcript_result, video_duration, viewer_clips=None, video_
                 prompt += f"\nCREATIVE BIAS / STYLE FOCUS:\nPrioritize candidate moments that are strongly '{creative_style}'. Give bonus score (+15 to +25) to windows fitting this mood/style.\n"
             return prompt
 
-        for batch in score_batches(windows, SCORE_BATCH):
-            scored.extend(_run_stage_split(
-                client, model_name, batch, _score_prompt,
-                gemini_worker.ScoreResponse, "windows", costs, "score"))
+        batches = list(score_batches(windows, SCORE_BATCH))
+        score_workers = 1
+        if len(batches) > 1 and os.environ.get("SCORE_PARALLEL", "1").strip() != "0":
+            if llm_backend.active():
+                if llm_backend.provider() == "antigravity":
+                    score_workers = min(int(os.environ.get("SCORE_WORKERS", "3")), len(batches))
+            else:
+                score_workers = min(int(os.environ.get("SCORE_WORKERS", "4")), len(batches))
+
+        if score_workers > 1:
+            batch_results = [None] * len(batches)
+            batch_costs = [[] for _ in batches]
+
+            def _score_one(idx, b):
+                local_costs = []
+                res = _run_stage_split(
+                    client, model_name, b, _score_prompt,
+                    gemini_worker.ScoreResponse, "windows", local_costs, "score")
+                return idx, res, local_costs
+
+            with ThreadPoolExecutor(max_workers=score_workers) as score_pool:
+                futs = [score_pool.submit(_score_one, idx, b) for idx, b in enumerate(batches)]
+                for fut in as_completed(futs):
+                    idx, res, local_costs = fut.result()
+                    batch_results[idx] = res
+                    batch_costs[idx] = local_costs
+            for res in batch_results:
+                if res:
+                    scored.extend(res)
+            for lc in batch_costs:
+                costs.extend(lc)
+        else:
+            for batch in batches:
+                scored.extend(_run_stage_split(
+                    client, model_name, batch, _score_prompt,
+                    gemini_worker.ScoreResponse, "windows", costs, "score"))
 
         # Shortlist the top windows; scale with duration so long videos surface
         # more candidates without exploding the detail call.
@@ -2879,7 +2919,8 @@ if __name__ == '__main__':
                 early["transcript"] = t
                 if audio_duration and not speech_is_sparse(t, audio_duration):
                     early["clips"] = get_viral_clips(t, audio_duration,
-                                                     viewer_clips=viewer_clips)
+                                                     viewer_clips=viewer_clips,
+                                                     video_title=early.get("title"))
             except Exception as e:
                 print(f"   ℹ️ Early transcription skipped ({type(e).__name__}: {e}).")
                 early["transcript"] = early["clips"] = None
@@ -2955,65 +2996,60 @@ if __name__ == '__main__':
             prepare_transcript(input_video, output_dir, args.url, _mode)
         sys.exit(0)
 
+    # Probe source geometry once instead of opening VideoCapture 3 times.
+    _src_w = _src_h = 0
+    _src_fps = 30.0
+    _src_frames = 0
+    _src_duration = 0.0
+    try:
+        _cap = cv2.VideoCapture(input_video)
+        _src_fps = _cap.get(cv2.CAP_PROP_FPS) or 30.0
+        _src_frames = int(_cap.get(cv2.CAP_PROP_FRAME_COUNT))
+        _src_w = int(_cap.get(cv2.CAP_PROP_FRAME_WIDTH))
+        _src_h = int(_cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
+        _cap.release()
+        _src_duration = _src_frames / _src_fps if _src_fps else 0.0
+    except Exception:
+        pass
+
+    from reframe_v2 import source_already_fits  # imports main back
+    _already_vertical = bool(_src_w and _src_h and source_already_fits(_src_w, _src_h, ASPECT_RATIO))
+
     # Layout choice is per SOURCE video, not per clip: one upload and one call
-    # instead of one per clip, and the answer is a property of the material
-    # ("this is a screencast"), which does not change between its own clips.
-    # It runs before any render so the modules are switched on in time.
+    # instead of one per clip.
     if layout_picker.ENABLED:
         try:
-            _cap = cv2.VideoCapture(input_video)
-            _fps = _cap.get(cv2.CAP_PROP_FPS) or 30.0
-            _duration = int(_cap.get(cv2.CAP_PROP_FRAME_COUNT)) / _fps
-            _w = int(_cap.get(cv2.CAP_PROP_FRAME_WIDTH))
-            _h = int(_cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
-            _cap.release()
-            from reframe_v2 import source_already_fits  # imports main back
-            # A source already shot vertical has no width to reorganise, and
-            # the render passes it through whatever the model says. Asking
-            # anyway costs a Gemini call per upload to be ignored.
-            if _w and _h and source_already_fits(_w, _h, ASPECT_RATIO):
-                print(f"   ↕️  Source is {_w}x{_h} — already vertical, no layout to pick.")
+            if _already_vertical:
+                print(f"   ↕️  Source is {_src_w}x{_src_h} — already vertical, no layout to pick.")
             else:
-                layout_picker.pick_and_apply(input_video, _duration)
+                layout_picker.pick_and_apply(input_video, _src_duration)
         except Exception as e:
             print(f"⚠️ Layout choice skipped ({e}) — using the default layout.")
 
     # Subtitles already burned into the source: trim them off each cut clip so
-    # our captions are the only text layer (burned_subtitles.py). Only when we
-    # caption at all, and never on a vertical source, which is passed through.
+    # our captions are the only text layer (burned_subtitles.py).
     source_subtitle_band = None
     if (not args.skip_analysis
-            and os.environ.get("AUTO_CAPTIONS", "1").strip() != "0"):
+            and os.environ.get("AUTO_CAPTIONS", "1").strip() != "0"
+            and not _already_vertical):
         try:
             import burned_subtitles
-            _cap = cv2.VideoCapture(input_video)
-            _w = int(_cap.get(cv2.CAP_PROP_FRAME_WIDTH))
-            _h = int(_cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
-            _cap.release()
-            from reframe_v2 import source_already_fits
-            if not (_w and _h and source_already_fits(_w, _h, ASPECT_RATIO)):
-                source_subtitle_band = burned_subtitles.detect(input_video)
+            source_subtitle_band = burned_subtitles.detect(input_video)
         except Exception as e:
             print(f"⚠️ Burned-in subtitle check skipped ({e}).")
 
     # 2. Decision: Analyze clips or process whole?
     if args.skip_analysis:
         print("⏩ Skipping analysis, processing entire video...")
-        # --output is documented as "directory or file". When it names a
-        # directory we still need a filename: passing the directory through
-        # ends up in os.remove() on it further down and dies with EACCES.
         output_file = args.output
         if (not output_file or os.path.isdir(output_file)
                 or output_file.endswith(("/", os.sep))):
             output_file = os.path.join(output_dir, f"{video_title}_vertical.mp4")
         render_clip(input_video, output_file, output_format)
     else:
-        # Get duration (needed by both the transcript and the vision path).
-        cap = cv2.VideoCapture(input_video)
-        fps = cap.get(cv2.CAP_PROP_FPS)
-        frame_count = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
-        duration = frame_count / fps
-        cap.release()
+        fps = _src_fps
+        frame_count = _src_frames
+        duration = _src_duration
 
         # 3. Transcribe — unless the video has no audio, in which case fall back
         # to Gemini vision (picks clips from the imagery instead of the speech).
